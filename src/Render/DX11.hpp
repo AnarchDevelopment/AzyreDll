@@ -49,4 +49,7 @@ ImFont* gameFont();
 // nullptr si el resource no cargo.
 ImFont* gameFontBold();
 
+// Bitmap font loaded from the active Bedrock font/default8.png resource.
+ImFont* nativeFont(bool textShadow = false);
+
 }

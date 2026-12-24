@@ -1,21 +1,30 @@
 #include "Render/DX11.hpp"
+#include "Features/ReplayCapture.hpp"
 
 #include "Config/Config.hpp"
 #include "Framework/Hook.hpp"
 #include "Framework/Log.hpp"
+#include "Framework/stb_image.h"
 #include "Features/ECS/ECS.hpp"
 #include "Features/Rotation.hpp"
 #include "Features/RotationHelper.hpp"
+#include "Framework/Sound.hpp"
 #include "GUI/Menu.hpp"
+#include "GUI/StartScreen.hpp"
+#include "SDK/UI/MainMenuActions.hpp"
 #include "GUI/Theme.hpp"
 #include "Input/InputSystem.hpp"
 #include "Modules/ModuleManager.hpp"
 #include "Modules/impl/Interface/Interface.hpp"
 #include "Render/BlurHelper/BlurHelper.hpp"
 #include "Render/EffectSprites.hpp"
+#include "Render/ItemIcons.hpp"
+#include "Render/NativeFont.hpp"
 #include "Render/ResourceSprites.hpp"
+#include "Render/WindowsCursor.hpp"
 #include "Render/D2D/D2D.hpp"
 #include "SDK/Core/Game.hpp"
+#include "SDK/World/LocalCape.hpp"
 #include "resource.h"
 
 #include <windows.h>
@@ -27,7 +36,13 @@
 #include <imgui_internal.h>
 #include <imgui_impl_dx11.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cfloat>
+#include <climits>
+#include <cmath>
+#include <cstdint>
+#include <vector>
 
 namespace mc::dx11 {
 
@@ -83,6 +98,11 @@ ImFont* gameFontBold()
 ImFont* riseFont()
 {
     return g_riseFont;
+}
+
+ImFont* nativeFont(bool textShadow)
+{
+    return textShadow ? nativefont::shadow() : nativefont::regular();
 }
 
 static void LoadAllFonts(ImFontAtlas* fonts)
@@ -192,6 +212,8 @@ static void LoadAllFonts(ImFontAtlas* fonts)
         }
     }
 
+    nativefont::load(fonts);
+
     MC_LOG("[Font] Atlas: %zu fonts loaded", fonts->Fonts.size());
 }
 typedef HRESULT(__stdcall* PresentFunc)(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT Flags);
@@ -214,6 +236,297 @@ static void** g_pSwapChainVTable = nullptr;
 static HWND g_Hwnd = nullptr;
 static float g_DisplayWidth = 0;
 static float g_DisplayHeight = 0;
+static ID3D11ShaderResourceView* g_startupGlowSrv = nullptr;
+static bool g_startupGlowAttempted = false;
+
+static void createStartupGlow()
+{
+    if (g_startupGlowAttempted || !g_pd3dDevice || !g_module)
+        return;
+    g_startupGlowAttempted = true;
+
+    HRSRC resource = FindResourceW(g_module, MAKEINTRESOURCEW(IDR_STARTUP_IMAGE), RT_RCDATA);
+    if (!resource)
+        return;
+    HGLOBAL loaded = LoadResource(g_module, resource);
+    if (!loaded)
+        return;
+    const DWORD byteCount = SizeofResource(g_module, resource);
+    const auto* encoded = static_cast<const stbi_uc*>(LockResource(loaded));
+    if (!loaded || !encoded || byteCount == 0 || byteCount > INT_MAX)
+        return;
+
+    int srcWidth = 0, srcHeight = 0, channels = 0;
+    stbi_uc* source = stbi_load_from_memory(encoded, static_cast<int>(byteCount),
+                                            &srcWidth, &srcHeight, &channels, 4);
+    if (!source || srcWidth <= 0 || srcHeight <= 0)
+    {
+        if (source)
+            stbi_image_free(source);
+        MC_LOG_ERROR("[Welcome] Could not decode startup image for colored glow");
+        return;
+    }
+
+    constexpr int downsample = 4;
+    const int width = (srcWidth + downsample - 1) / downsample;
+    const int height = (srcHeight + downsample - 1) / downsample;
+    const size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
+    std::vector<float> pixels(pixelCount * 4, 0.0f);
+    std::vector<float> temp(pixelCount * 4, 0.0f);
+
+    for (int y = 0; y < height; ++y)
+    {
+        for (int x = 0; x < width; ++x)
+        {
+            float premulR = 0.0f, premulG = 0.0f, premulB = 0.0f, alpha = 0.0f;
+            int samples = 0;
+            for (int sy = y * downsample; sy < std::min(srcHeight, (y + 1) * downsample); ++sy)
+            {
+                for (int sx = x * downsample; sx < std::min(srcWidth, (x + 1) * downsample); ++sx)
+                {
+                    const stbi_uc* pixel = source + (static_cast<size_t>(sy) * srcWidth + sx) * 4;
+                    const float a = pixel[3] / 255.0f;
+                    premulR += pixel[0] / 255.0f * a;
+                    premulG += pixel[1] / 255.0f * a;
+                    premulB += pixel[2] / 255.0f * a;
+                    alpha += a;
+                    ++samples;
+                }
+            }
+
+            const size_t index = (static_cast<size_t>(y) * width + x) * 4;
+            const float invSamples = samples > 0 ? 1.0f / samples : 0.0f;
+            pixels[index + 0] = premulR * invSamples;
+            pixels[index + 1] = premulG * invSamples;
+            pixels[index + 2] = premulB * invSamples;
+            pixels[index + 3] = alpha * invSamples;
+        }
+    }
+    stbi_image_free(source);
+
+    constexpr int radius = 9;
+    constexpr float sigma = 4.2f;
+    float weights[radius * 2 + 1]{};
+    float weightSum = 0.0f;
+    for (int i = -radius; i <= radius; ++i)
+    {
+        const float weight = std::exp(-(i * i) / (2.0f * sigma * sigma));
+        weights[i + radius] = weight;
+        weightSum += weight;
+    }
+    for (float& weight : weights)
+        weight /= weightSum;
+
+    for (int y = 0; y < height; ++y)
+    {
+        for (int x = 0; x < width; ++x)
+        {
+            const size_t out = (static_cast<size_t>(y) * width + x) * 4;
+            for (int channel = 0; channel < 4; ++channel)
+            {
+                float value = 0.0f;
+                for (int k = -radius; k <= radius; ++k)
+                {
+                    const int sx = std::clamp(x + k, 0, width - 1);
+                    value += pixels[(static_cast<size_t>(y) * width + sx) * 4 + channel] *
+                             weights[k + radius];
+                }
+                temp[out + channel] = value;
+            }
+        }
+    }
+    for (int y = 0; y < height; ++y)
+    {
+        for (int x = 0; x < width; ++x)
+        {
+            const size_t out = (static_cast<size_t>(y) * width + x) * 4;
+            for (int channel = 0; channel < 4; ++channel)
+            {
+                float value = 0.0f;
+                for (int k = -radius; k <= radius; ++k)
+                {
+                    const int sy = std::clamp(y + k, 0, height - 1);
+                    value += temp[(static_cast<size_t>(sy) * width + x) * 4 + channel] *
+                             weights[k + radius];
+                }
+                pixels[out + channel] = value;
+            }
+        }
+    }
+
+    std::vector<uint8_t> rgba(pixelCount * 4, 0);
+    for (size_t i = 0; i < pixelCount; ++i)
+    {
+        const float blurredAlpha = pixels[i * 4 + 3];
+        const float alpha = std::clamp(blurredAlpha * 2.3f, 0.0f, 0.88f);
+        const float invAlpha = blurredAlpha > 0.0001f ? 1.0f / blurredAlpha : 0.0f;
+        rgba[i * 4 + 0] = static_cast<uint8_t>(std::clamp(pixels[i * 4 + 0] * invAlpha, 0.0f, 1.0f) * 255.0f);
+        rgba[i * 4 + 1] = static_cast<uint8_t>(std::clamp(pixels[i * 4 + 1] * invAlpha, 0.0f, 1.0f) * 255.0f);
+        rgba[i * 4 + 2] = static_cast<uint8_t>(std::clamp(pixels[i * 4 + 2] * invAlpha, 0.0f, 1.0f) * 255.0f);
+        rgba[i * 4 + 3] = static_cast<uint8_t>(alpha * 255.0f);
+    }
+
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = static_cast<UINT>(width);
+    desc.Height = static_cast<UINT>(height);
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_IMMUTABLE;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+    D3D11_SUBRESOURCE_DATA init{};
+    init.pSysMem = rgba.data();
+    init.SysMemPitch = static_cast<UINT>(width * 4);
+
+    ID3D11Texture2D* texture = nullptr;
+    if (SUCCEEDED(g_pd3dDevice->CreateTexture2D(&desc, &init, &texture)) && texture)
+    {
+        if (SUCCEEDED(g_pd3dDevice->CreateShaderResourceView(texture, nullptr,
+                                                             &g_startupGlowSrv)))
+            MC_LOG("[Welcome] Pixel-colored startup glow created (%dx%d)", width, height);
+        texture->Release();
+    }
+}
+
+static void renderWelcomeAnimation()
+{
+    static double startedAt = -1.0;
+    const double now = ImGui::GetTime();
+    if (startedAt < 0.0)
+    {
+        startedAt = now;
+        sound::playStartup();
+    }
+
+    const float age = static_cast<float>(now - startedAt);
+    constexpr float kProgressDuration = 2.3f;
+    constexpr float kExitDuration = 0.82f;
+    constexpr float kDuration = kProgressDuration + kExitDuration;
+    if (age >= kDuration)
+        return;
+
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    if (display.x < 400.0f || display.y < 200.0f)
+        return;
+
+    const float enter = std::clamp(age / 0.62f, 0.0f, 1.0f);
+    const float ease = 1.0f - std::pow(1.0f - enter, 3.0f);
+    const float exitT = std::clamp((age - kProgressDuration) / kExitDuration, 0.0f, 1.0f);
+    const float exitEase = exitT <= 0.0f ? 0.0f
+        : (exitT >= 1.0f ? 1.0f
+           : (exitT < 0.5f
+                ? 0.5f * std::pow(2.0f, 20.0f * exitT - 10.0f)
+                : 1.0f - 0.5f * std::pow(2.0f, -20.0f * exitT + 10.0f)));
+    const float fade = 1.0f - exitT;
+    const float alpha = ease * fade;
+    ImDrawList* draw = ImGui::GetForegroundDrawList();
+    const ImVec2 screenMax(display.x, display.y);
+    const int overlayAlpha = static_cast<int>(247.0f * alpha);
+    draw->AddRectFilled(ImVec2(0.0f, 0.0f), screenMax,
+                        IM_COL32(5, 7, 12, overlayAlpha));
+
+    // Layered low-alpha circles make a soft, theme-aware backdrop for the
+    // transparent logo asset while the full-screen overlay is active.
+    const ImVec2 center(display.x * 0.5f, display.y * 0.47f);
+    const float maxRadius = std::min(display.x, display.y) * 0.48f;
+    for (int i = 18; i >= 1; --i)
+    {
+        const float t = static_cast<float>(i) / 18.0f;
+        const ImVec4 c = theme::AccentAt4(static_cast<float>(i) * 13.0f, age * 30.0f);
+        const ImU32 color = ImGui::ColorConvertFloat4ToU32(
+            ImVec4(c.x, c.y, c.z, (1.0f - t) * 0.035f * alpha));
+        draw->AddCircleFilled(center, maxRadius * t, color, 64);
+    }
+
+    // Slow-moving, theme-tinted motes and expanding rings add depth without
+    // turning the splash into a clickable window.
+    for (int i = 0; i < 26; ++i)
+    {
+        const float phase = std::fmod(age * (0.10f + (i % 5) * 0.012f) + i * 0.173f, 1.0f);
+        const float drift = std::sin(age * 0.8f + i * 1.7f) * display.x * 0.035f;
+        const float x = std::fmod((i * 127.0f + drift + display.x), display.x);
+        const float y = display.y * (1.0f - phase);
+        const ImVec4 mote = theme::AccentAt4(x, y);
+        const float moteAlpha = (0.12f + 0.15f * std::sin(age * 2.0f + i)) * alpha;
+        draw->AddCircleFilled(ImVec2(x, y), 1.2f + (i % 3) * 0.55f,
+            ImGui::ColorConvertFloat4ToU32(
+                ImVec4(mote.x, mote.y, mote.z, std::clamp(moteAlpha, 0.02f, 0.28f))), 12);
+    }
+    for (int ring = 0; ring < 3; ++ring)
+    {
+        const float radius = maxRadius * (0.30f + 0.06f * ring +
+            0.025f * std::sin(age * 2.3f + ring));
+        const ImVec4 color = theme::AccentAt4(radius, age * 25.0f);
+        draw->AddCircle(center, radius, ImGui::ColorConvertFloat4ToU32(
+            ImVec4(color.x, color.y, color.z, 0.10f * alpha)), 96, 1.0f);
+    }
+
+    // The bundled image is a 1936x375 transparent panorama. Preserve its
+    // aspect ratio and fit it to the viewport instead of cropping the logo.
+    constexpr float imageAspect = 1936.0f / 375.0f;
+    const float maxImageWidth = display.x * 0.94f;
+    const float maxImageHeight = display.y * 0.58f;
+    float imageWidth = maxImageWidth;
+    float imageHeight = imageWidth / imageAspect;
+    if (imageHeight > maxImageHeight)
+    {
+        imageHeight = maxImageHeight;
+        imageWidth = imageHeight * imageAspect;
+    }
+    const float imageScale = (0.88f + 0.12f * ease) *
+                             (1.0f + 0.008f * std::sin(age * 2.4f));
+    imageWidth *= imageScale;
+    imageHeight *= imageScale;
+    const float imageBob = std::sin(age * 1.8f) * 4.0f * (1.0f - exitT);
+    const ImVec2 imageMin((display.x - imageWidth) * 0.5f,
+                          center.y - imageHeight * 0.5f - (1.0f - ease) * 28.0f + imageBob -
+                              exitEase * (display.y + imageHeight));
+    const ImVec2 imageMax(imageMin.x + imageWidth, imageMin.y + imageHeight);
+    if (void* image = resources::srv(IDR_STARTUP_IMAGE))
+    {
+        if (!g_startupGlowSrv)
+            createStartupGlow();
+        if (g_startupGlowSrv)
+        {
+            const float pulse = 0.78f + 0.22f * std::sin(age * 3.2f);
+            const float glowMargin = std::min(display.x, display.y) * 0.035f;
+            draw->AddImage(ImTextureRef(g_startupGlowSrv),
+                ImVec2(imageMin.x - glowMargin, imageMin.y - glowMargin),
+                ImVec2(imageMax.x + glowMargin, imageMax.y + glowMargin),
+                ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f),
+                IM_COL32(255, 255, 255, static_cast<int>(150.0f * alpha * pulse)));
+            draw->AddImage(ImTextureRef(g_startupGlowSrv),
+                ImVec2(imageMin.x - glowMargin * 0.45f, imageMin.y - glowMargin * 0.45f),
+                ImVec2(imageMax.x + glowMargin * 0.45f, imageMax.y + glowMargin * 0.45f),
+                ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f),
+                IM_COL32(255, 255, 255, static_cast<int>(115.0f * alpha * pulse)));
+        }
+        draw->AddImage(ImTextureRef(image), imageMin, imageMax,
+                       ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f),
+                       IM_COL32(255, 255, 255, static_cast<int>(255.0f * alpha)));
+    }
+
+    ImFont* font = g_riseFont ? g_riseFont : ImGui::GetFont();
+    const char* loading = age < kProgressDuration ? "INITIALIZING AZYRE" : "AZYRE IS READY";
+    const ImVec2 textSize = font->CalcTextSizeA(13.0f, FLT_MAX, 0.0f, loading);
+    const ImVec2 textPos((display.x - textSize.x) * 0.5f,
+                         imageMax.y + display.y * 0.055f);
+    draw->AddText(font, 13.0f, textPos,
+                  IM_COL32(220, 225, 236, static_cast<int>(225.0f * alpha)), loading);
+
+    const float barWidth = std::min(280.0f, display.x * 0.32f);
+    const ImVec2 barMin((display.x - barWidth) * 0.5f, textPos.y + 29.0f);
+    const ImVec2 barMax(barMin.x + barWidth, barMin.y + 3.0f);
+    draw->AddRectFilled(barMin, barMax,
+                        IM_COL32(255, 255, 255, static_cast<int>(34.0f * alpha)), 2.0f);
+    const float progress = std::clamp(age / kProgressDuration, 0.0f, 1.0f);
+    const float easedProgress = 1.0f - std::pow(1.0f - progress, 2.2f);
+    draw->AddRectFilled(barMin,
+        ImVec2(barMin.x + barWidth * easedProgress, barMax.y),
+        theme::AccentAtU32(center.x, center.y, 0.95f * alpha), 2.0f);
+}
 
 // --- Unlock FPS (DXGI) ---
 static std::atomic<bool> g_unlockFps{false};
@@ -392,10 +705,17 @@ static void presentBody(IDXGISwapChain* pSwapChain)
             io.DisplaySize = ImVec2(g_DisplayWidth, g_DisplayHeight);
 
             LoadAllFonts(io.Fonts);
-            if (!io.Fonts->Fonts.empty())
+            if (theme::FontIndex == 12)
+            {
+                if (ImFont* selected = nativeFont(mc::gui::nativeTextShadow()))
+                    io.FontDefault = selected;
+            }
+            else if (theme::FontIndex >= 0 && theme::FontIndex < 12 &&
+                     theme::FontIndex < io.Fonts->Fonts.Size)
                 io.FontDefault = io.Fonts->Fonts[theme::FontIndex];
 
             ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
+            mc::localcape::install();
 
             g_Initialized = true;
             input::init();
@@ -432,6 +752,7 @@ static void presentBody(IDXGISwapChain* pSwapChain)
         }
 
         Game::get().update();
+        mainmenu::observeLocalPlayer(Game::get().localFound());
         ecs::get().sync(Game::get());
         ecs::get().syncBlocks(Game::get());
         ecs::get().dispatcher.update();
@@ -466,9 +787,13 @@ static void presentBody(IDXGISwapChain* pSwapChain)
         // el BlurHelper los compone en el backbuffer (shader Glass) en runPass.
         mc::blur::beginAcrylic();
         ModuleManager::get().onRender();
+        const bool startScreenBackground = startscreen::render();
         menu::handleInput();
         menu::render();
         menu::renderHudChrome();
+        renderWelcomeAnimation();
+        if (menu::uiOwnsInput() && input::windowActive())
+            windows_cursor::draw(g_pd3dDevice);
 
         // ImGui mantiene un LOCK de wheeling (g.WheelingWindow): la ventana
         // que lo toma se queda con TODOS los eventos de wheel hasta que el
@@ -542,6 +867,10 @@ static void presentBody(IDXGISwapChain* pSwapChain)
 
         g_pd3dDeviceContext->OMSetRenderTargets(1, &g_mainRenderTargetView, nullptr);
 
+        if (startScreenBackground)
+            mc::blur::drawStartMenuBackground(g_mainRenderTargetView,
+                                               static_cast<float>(ImGui::GetTime()));
+
         // Solstice blur (D2D): SOLO en modo Solstice. En modo Native, D2D queda
         // completamente inerte (ni init ni begin/end) para no interferir con el
         // device del juego. La init es lazy: la primera vez que se usa.
@@ -607,6 +936,9 @@ static HRESULT __stdcall HookedPresent(IDXGISwapChain* pSwapChain, UINT SyncInte
     __try
     {
         presentBody(pSwapChain);
+        // Capture the fully composed game/overlay image via a rotating set of
+        // staging textures. The encoder and file writes run on a worker.
+        mc::replay::capturePresent(pSwapChain);
     }
     __except (presentGuardFilter(GetExceptionInformation()))
     {
@@ -647,6 +979,8 @@ static HRESULT __stdcall HookedResizeBuffers(IDXGISwapChain* pSwapChain, UINT Bu
     __try
     {
         MC_LOG("[VTable] ResizeBuffers called - Width: %d, Height: %d", Width, Height);
+
+        mc::replay::releaseVideoResources();
 
         mc::blur::onResize();
 
@@ -757,9 +1091,19 @@ bool install()
 
 void shutdown()
 {
+    mc::localcape::uninstall();
+
     // Texturas propias antes de soltar el device (sprites de efectos, etc).
+    if (g_startupGlowSrv)
+    {
+        g_startupGlowSrv->Release();
+        g_startupGlowSrv = nullptr;
+    }
+    g_startupGlowAttempted = false;
     mc::fxsprites::unloadAll();
     mc::resources::unloadAll();
+    mc::itemicons::unloadAll();
+    mc::windows_cursor::shutdown();
 #ifdef _MSC_VER
     D2D::shutdown();
 #endif

@@ -12,6 +12,7 @@ ID3D11PixelShader* g_compositePS = nullptr;
 ID3D11PixelShader* g_glassPS = nullptr;
 ID3D11PixelShader* g_motionBlurPS = nullptr;
 ID3D11PixelShader* g_riseBlurPS = nullptr;
+ID3D11PixelShader* g_startMenuPS = nullptr;
 ID3D11BlendState* g_blurBlend = nullptr;
 ID3D11Buffer* g_blurCB = nullptr;
 ID3D11SamplerState* g_blurSampler = nullptr;
@@ -40,6 +41,56 @@ VSOut VSMain(uint id : SV_VertexID)
     o.pos = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
     o.uv = uv;
     return o;
+}
+)";
+
+// Port of the supplied GLSL BGFS shader to the same D3D11 fullscreen-triangle
+// pipeline used by the acrylic renderer.
+static const char* kStartMenuPS = R"(
+cbuffer StartMenuParams : register(b0)
+{
+    float4 ResolutionTime; // width, height, seconds, unused
+}
+struct VSOut
+{
+    float4 pos : SV_Position;
+    float2 uv : TEXCOORD0;
+};
+float2 Rotate2(float2 v, float a)
+{
+    float c = cos(a), s = sin(a);
+    return mul(float2x2(c, s, -s, c), v);
+}
+float MapScene(float3 p, float t)
+{
+    p.xz = Rotate2(p.xz, t * 0.4);
+    p.xy = Rotate2(p.xy, t * 0.1);
+    float3 q = p * 2.0 + t;
+    return length(p + sin(t * 0.7)) * log(length(p) + 1.0) +
+           sin(q.x + sin(q.z + sin(q.y))) * 0.5 - 1.0;
+}
+float4 PSMain(VSOut input) : SV_Target
+{
+    float2 resolution = max(ResolutionTime.xy, float2(1.0, 1.0));
+    // GLSL gl_FragCoord uses a lower-left origin; D3D SV_Position is top-left.
+    float2 fragCoord = float2(input.pos.x, resolution.y - input.pos.y);
+    float2 a = fragCoord / resolution.y - float2(0.9, 0.5);
+    float t = ResolutionTime.z;
+    float3 color = 0.0;
+    float distanceAlong = 2.5;
+    [unroll]
+    for (int i = 0; i <= 5; ++i)
+    {
+        float3 ray = normalize(float3(a, -1.0));
+        float3 p = float3(0.0, 0.0, 4.0) + ray * distanceAlong;
+        float rz = MapScene(p, t);
+        float f = clamp((rz - MapScene(p + 0.1, t)) * 0.5, -0.1, 1.0);
+        float3 light = float3(0.1, 0.3, 0.4) + float3(5.0, 2.5, 3.0) * f;
+        float glow = 1.0 - smoothstep(0.0, 2.5, rz);
+        color = color * light + glow * 0.6 * light;
+        distanceAlong += min(rz, 1.0);
+    }
+    return float4(saturate(color), 1.0);
 }
 )";
 
@@ -280,13 +331,13 @@ float4 PSGlass(VSOut input) : SV_Target
 }
 )";
 
-// Motion blur shader (lógica exacta de arst-motion-blur:
-// https://github.com/arstnei0/arst-motion-blur):
-// fragColor = mix(texture(DiffuseSampler, texCoord), texture(PrevSampler, texCoord), BlendFactor);
-// fragColor.w = 1.0;
+// Current uses EMA. V4 independently implements Flarial's ordered raw-frame
+// composition: https://github.com/flarialmc/dll-oss/tree/main/src/Client/Module/Modules/MotionBlur
+// Adaptive rejects strong color changes.
 static const char* kMotionBlurPS = R"(
 Texture2D currentTex : register(t0);
 Texture2D prevTex : register(t1);
+Texture2DArray historyTex : register(t2);
 SamplerState srcSamp : register(s0);
 cbuffer BlurParams : register(b0)
 {
@@ -295,7 +346,7 @@ cbuffer BlurParams : register(b0)
     float4 RectBounds;
     float4 GlassParams;
     float4 GlassAlpha;
-    float4 MotionBlurParams; // (BlendFactor, 0, 0, 0)
+    float4 MotionBlurParams; // strength, mode, frame count, oldest slice
 };
 struct VSOut
 {
@@ -305,9 +356,32 @@ struct VSOut
 float4 PSMotionBlur(VSOut input) : SV_Target
 {
     float3 cur = currentTex.Sample(srcSamp, input.uv).rgb;
+    float weight = MotionBlurParams.x;
+    if (MotionBlurParams.y > 0.5f && MotionBlurParams.y < 1.5f)
+    {
+        int count = (int)MotionBlurParams.z;
+        int oldest = (int)MotionBlurParams.w;
+        float3 result = cur;
+        float alpha = min(0.99f, 0.35f * weight / 0.75f);
+        [loop]
+        for (int i = 0; i < count; ++i)
+        {
+            int slice = oldest + i;
+            if (slice >= count) slice -= count;
+            float3 frame = historyTex.Sample(srcSamp, float3(input.uv, slice)).rgb;
+            result = lerp(result, frame, alpha);
+            alpha *= 0.85f;
+        }
+        return float4(result, 1.0f);
+    }
     float3 prev = prevTex.Sample(srcSamp, input.uv).rgb;
-    float3 col = lerp(cur, prev, MotionBlurParams.x);
-    return float4(col, 1.0f);
+    if (MotionBlurParams.y >= 1.5f)
+    {
+        float3 diff = abs(cur - prev);
+        float change = max(diff.r, max(diff.g, diff.b));
+        weight *= lerp(1.0f, 0.20f, smoothstep(0.12f, 0.70f, change));
+    }
+    return float4(lerp(cur, prev, weight), 1.0f);
 }
 )";
 
@@ -331,6 +405,7 @@ void release()
     if (g_copyPS) { g_copyPS->Release(); g_copyPS = nullptr; }
     if (g_motionBlurPS) { g_motionBlurPS->Release(); g_motionBlurPS = nullptr; }
     if (g_riseBlurPS) { g_riseBlurPS->Release(); g_riseBlurPS = nullptr; }
+    if (g_startMenuPS) { g_startMenuPS->Release(); g_startMenuPS = nullptr; }
     if (g_blurVS) { g_blurVS->Release(); g_blurVS = nullptr; }
     g_shadersTried = false;
     g_shadersOk = false;
@@ -370,6 +445,29 @@ bool ensure()
     if (FAILED(hr))
     {
         BD_LOG_ONCE(s_logVs, "[Backdrop] CreateVertexShader failed: 0x%08X", hr);
+        ok = false;
+    }
+    blob->Release();
+    if (!ok)
+        return false;
+
+    if (FAILED(D3DCompile(kStartMenuPS, (SIZE_T)strlen(kStartMenuPS), nullptr,
+                          nullptr, nullptr, "PSMain", "ps_4_0", 0, 0,
+                          &blob, &err)))
+    {
+        MC_LOG_ERROR("[StartMenu] BGFS shader compile failed%s%s",
+                     err ? " - " : "",
+                     err ? (const char*)err->GetBufferPointer() : "");
+        if (err) err->Release();
+        if (blob) blob->Release();
+        return false;
+    }
+    hr = g_device->CreatePixelShader(blob->GetBufferPointer(),
+                                     blob->GetBufferSize(), nullptr,
+                                     &g_startMenuPS);
+    if (FAILED(hr))
+    {
+        MC_LOG_ERROR("[StartMenu] BGFS pixel shader creation failed: 0x%08X", hr);
         ok = false;
     }
     blob->Release();

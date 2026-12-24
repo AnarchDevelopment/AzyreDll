@@ -6,6 +6,10 @@
 #include "BlurRTWatch.hpp"
 #include "BlurShaders.hpp"
 #include "BlurTextures.hpp"
+#include "BlurV4History.hpp"
+
+#include <chrono>
+#include <cmath>
 
 #include "GUI/Menu.hpp"
 #include "Modules/ModuleManager.hpp"
@@ -28,6 +32,9 @@ namespace {
 bool g_broken = false;       // SEH desactivo el pase para siempre
 bool g_hasContent = false;   // gaussB tiene un blur valido del frame actual
 bool g_debugCompositeRaw = false; // F11: componer la captura RAW sin blur
+MotionBlurMode g_mbMode = MotionBlurMode::Current;
+unsigned int g_mbV4Frames = 6;
+std::chrono::steady_clock::time_point g_mbLastFrame{};
 bool g_mbEnabled = false;          // MotionBlur (arst-motion-blur) activo
 float g_mbStrength = 0.75f;        // Factor de blur (0..0.99)
 bool g_menuGlass = true;          // composite Glass del menu (off en modo Solstice)
@@ -82,44 +89,64 @@ void passBody(ID3D11RenderTargetView* boundRtv, bool allowWrites)
         UINT dispW = (UINT)detail::g_displayW;
         UINT dispH = (UINT)detail::g_displayH;
         float factor = std::clamp(g_mbStrength, 0.0f, 0.99f);
-
-        if (!detail::g_mbHasHistory)
+        const auto now = std::chrono::steady_clock::now();
+        bool outputReady = false;
+        if (g_mbMode == MotionBlurMode::V4)
         {
-            if (detail::g_captureTex)
-                detail::g_context->CopyResource(detail::g_mbPrev.tex, detail::g_captureTex);
-            else
-                passes::copy(src, detail::g_mbPrev.rtv, dispW, dispH);
-            detail::g_mbHasHistory = true;
+            if (g_mbLastFrame != std::chrono::steady_clock::time_point{} &&
+                std::chrono::duration<float>(now - g_mbLastFrame).count() > 0.25f)
+                v4::reset();
+            if (v4::capture(src, g_mbV4Frames))
+            {
+                passes::motionBlur(src, detail::g_mbPrev.srv, detail::g_mbSwap.rtv,
+                    dispW, dispH, factor, static_cast<int>(g_mbMode),
+                    v4::view(), v4::count(), v4::oldest());
+                outputReady = true;
+            }
         }
         else
         {
-            // Pass 1: blend del frame actual (src) y el previo acumulado (g_mbPrev) hacia swap
-            passes::motionBlur(src, detail::g_mbPrev.srv, detail::g_mbSwap.rtv, dispW, dispH, factor);
-
-            // Pass 2: actualizar el buffer acumulado previo con el resultado actual
-            detail::g_context->CopyResource(detail::g_mbPrev.tex, detail::g_mbSwap.tex);
-
-            // Pass 3: volcar el frame con MotionBlur al backbuffer real del
-            // juego — suspendido con pantallas del juego abiertas.
-            if (allowWrites)
+            if (detail::g_mbHasHistory && g_mbMode != MotionBlurMode::Current)
             {
-                ID3D11Texture2D* bb = nullptr;
-                if (SUCCEEDED(detail::g_swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)))
+                const float dt = std::chrono::duration<float>(now - g_mbLastFrame).count();
+                if (dt <= 0.0f || dt > 0.25f)
+                    detail::g_mbHasHistory = false;
+                else
+                    factor = std::pow(factor, dt * 60.0f);
+            }
+            if (!detail::g_mbHasHistory)
+            {
+                passes::copy(src, detail::g_mbPrev.rtv, dispW, dispH);
+                detail::g_mbHasHistory = true;
+            }
+            else
+            {
+                passes::motionBlur(src, detail::g_mbPrev.srv, detail::g_mbSwap.rtv,
+                                   dispW, dispH, factor, static_cast<int>(g_mbMode));
+                detail::g_context->CopyResource(detail::g_mbPrev.tex, detail::g_mbSwap.tex);
+                outputReady = true;
+            }
+        }
+        g_mbLastFrame = now;
+        if (outputReady && allowWrites)
+        {
+            ID3D11Texture2D* bb = nullptr;
+            if (SUCCEEDED(detail::g_swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)))
+            {
+                ID3D11RenderTargetView* bbRtv = nullptr;
+                if (SUCCEEDED(detail::g_device->CreateRenderTargetView(bb, nullptr, &bbRtv)) && bbRtv)
                 {
-                    ID3D11RenderTargetView* bbRtv = nullptr;
-                    if (SUCCEEDED(detail::g_device->CreateRenderTargetView(bb, nullptr, &bbRtv)) && bbRtv)
-                    {
-                        passes::copy(detail::g_mbSwap.srv, bbRtv, dispW, dispH);
-                        bbRtv->Release();
-                    }
-                    bb->Release();
+                    passes::copy(detail::g_mbSwap.srv, bbRtv, dispW, dispH);
+                    bbRtv->Release();
                 }
+                bb->Release();
             }
         }
     }
     else if (menuOpen)
     {
         detail::g_mbHasHistory = false;
+        v4::reset();
     }
 
     // Con el menu cerrado y sin modulos que quieran el backdrop, el ghost es
@@ -308,6 +335,7 @@ void setDisplaySize(float w, float h)
 
 void onResize()
 {
+    v4::release();
     textures::release();
     capture::release();
     rtwatch::clearRing();
@@ -315,6 +343,7 @@ void onResize()
 
 void shutdown()
 {
+    v4::release();
     textures::release();
     shaders::release();
     capture::release();
@@ -341,6 +370,20 @@ void runPass(ID3D11RenderTargetView* boundRtv, bool allowBackbufferWrites)
     }
 }
 
+void drawStartMenuBackground(ID3D11RenderTargetView* target, float timeSeconds)
+{
+    if (!target || !detail::g_context || detail::g_displayW <= 0.0f ||
+        detail::g_displayH <= 0.0f || !shaders::ensure())
+        return;
+
+    passes::StateBag state;
+    passes::save(state);
+    passes::startMenuBackground(target,
+        static_cast<UINT>(detail::g_displayW),
+        static_cast<UINT>(detail::g_displayH), timeSeconds);
+    passes::restore(state);
+}
+
 bool wanted()
 {
     if (mc::menu::visible())
@@ -350,8 +393,9 @@ bool wanted()
     if (g_mbEnabled)
         return true;
 
-    // Widgets acrilicos registrados este frame (PlayerList, etc).
-    if (!g_acrylic.empty())
+    // Widgets acrilicos registrados este frame (PlayerList, etc) o widgets que
+    // solicitan el backdrop blur directamente (TargetHUD, Custom Chat, etc).
+    if (!g_acrylic.empty() || g_fullRateRequested)
         return true;
 
     // Modulos con panel acrilico: blur en vivo durante el juego (throttled).
@@ -409,6 +453,20 @@ void* captureSrv()
     return (void*)capture::persistentSrv();
 }
 
+void setMotionBlurFrames(unsigned int frames)
+{
+    g_mbV4Frames = std::clamp(frames, 1u, 30u);
+}
+
+void setMotionBlurMode(MotionBlurMode mode)
+{
+    if (g_mbMode != mode)
+    {
+        g_mbMode = mode;
+        resetMotionBlur();
+    }
+}
+
 void setMotionBlurEnabled(bool on)
 {
     if (g_mbEnabled == on)
@@ -437,6 +495,8 @@ float motionBlurStrength()
 void resetMotionBlur()
 {
     detail::g_mbHasHistory = false;
+    v4::release();
+    g_mbLastFrame = {};
 }
 
 void identifyGameBbRTV(ID3D11RenderTargetView* rtv)

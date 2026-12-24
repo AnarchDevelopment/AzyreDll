@@ -52,6 +52,7 @@ extern ID3D11PixelShader* g_compositePS;
 extern ID3D11PixelShader* g_glassPS;
 extern ID3D11PixelShader* g_motionBlurPS;
 extern ID3D11PixelShader* g_riseBlurPS;
+extern ID3D11PixelShader* g_startMenuPS;
 extern ID3D11BlendState* g_blurBlend;
 extern ID3D11Buffer* g_blurCB;
 extern ID3D11SamplerState* g_blurSampler;

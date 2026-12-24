@@ -41,6 +41,7 @@ void* captureSrv();   // captura RAW sin blur (debug F9)
 // swap chain — sin GetBuffer/CopyResource del backbuffer y sin los
 // composites Glass/Mica escritos al backbuffer.
 void runPass(ID3D11RenderTargetView* boundRtv, bool allowBackbufferWrites = true);
+void drawStartMenuBackground(ID3D11RenderTargetView* target, float timeSeconds);
 void identifyGameBbRTV(ID3D11RenderTargetView* rtv);
 void setRecording(bool on);
 void armProxy(bool on);
@@ -75,6 +76,9 @@ void setDebugCompositeRaw(bool on);
 // El módulo aplica acumulación exponencial sobre el backbuffer a resolución
 // completa ANTES de que se dibuje el HUD o ImGui, garantizando nitidez total
 // y evitando cualquier interferencia con los widgets del juego o del cliente.
+enum class MotionBlurMode { Current = 0, V4 = 1, Adaptive = 2 };
+void setMotionBlurMode(MotionBlurMode mode);
+void setMotionBlurFrames(unsigned int frames);
 void setMotionBlurEnabled(bool on);
 bool motionBlurEnabled();
 void setMotionBlurStrength(float strength);
