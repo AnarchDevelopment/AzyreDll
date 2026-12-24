@@ -131,11 +131,13 @@ static void fatalOut(const char* text)
 // d3d11 y demas modulos del SO los genera a rafagas: NO son crashes y sin
 // este filtro se comian la ventana de throttle del vectoredLogger, que es
 // exactamente como el crash real quedo invisible en el log), 0x80000003 =
-// int3 del debugger, 0x4000001F = WOW64.
+// int3 del debugger, 0x4000001F = WOW64, 0x406D1388 = nombre de hilo de MSVC
+// (RaiseException legacy esperado durante el arranque de hilos; no es un crash).
 static bool isInformational(DWORD code)
 {
     return code == 0x40010006 || code == 0x4001000A || code == 0xE06D7133 ||
-           code == 0xE06D7363 || code == 0x80000003 || code == 0x4000001F;
+           code == 0xE06D7363 || code == 0x80000003 || code == 0x4000001F ||
+           code == 0x406D1388;
 }
 
 static LONG WINAPI unhandledLogger(EXCEPTION_POINTERS* ep)

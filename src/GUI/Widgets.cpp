@@ -3,6 +3,7 @@
 #include "Framework/ColorUtils.hpp"
 #include "Framework/SolsticeWidgets.hpp"
 #include "Modules/impl/Interface/Style/sRise/RiseWidgets.hpp"
+#include "Modules/impl/Interface/Style/sLGlass/sLGlass.hpp"
 #include "GUI/Theme.hpp"
 #include "Modules/impl/Interface/Interface.hpp"
 #include "Render/DX11.hpp"
@@ -184,6 +185,8 @@ static ImU32 accentU32(float alpha)
 
 bool CCombo(const char* label, int* current_item, const std::vector<std::string>& items)
 {
+    if (gui::style() == 5)
+        return gui::sLGlass::combo(label, current_item, items);
     // Estilo Solstice: combo custom (sw::Combo). Se reconstruye el array
     // de const char* para la version custom.
     if (gui::style() == 1)
@@ -723,6 +726,8 @@ bool Checkbox(const char* label, bool* v)
         return rw::Toggle(label, v);
     if (gui::style() == 4)
         return TogglePacket(label, v);
+    if (gui::style() == 5)
+        return gui::sLGlass::toggle(label, v);
     return ImGui::Checkbox(label, v);
 }
 
@@ -732,6 +737,8 @@ bool InputText(const char* label, char* buf, size_t size)
         return sw::TextInput(label, buf, size);
     if (gui::style() == 2)
         return rw::TextInput(label, buf, size);
+    if (gui::style() == 5)
+        return gui::sLGlass::inputText(label, buf, size);
     return ImGui::InputText(label, buf, size);
 }
 
@@ -741,6 +748,17 @@ bool ColorEdit3(const char* label, float* col3, ImGuiColorEditFlags flags)
         return sw::Color(label, col3, 3);
     if (gui::style() == 2)
         return rw::Color(label, col3, 3);
+    if (gui::style() == 5)
+    {
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 9.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 12.0f);
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(1, 1, 1, 0.08f));
+        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(1, 1, 1, 0.14f));
+        const bool changed = gui::sLGlass::colorEdit3(label, col3, 3);
+        ImGui::PopStyleColor(2);
+        ImGui::PopStyleVar(2);
+        return changed;
+    }
     return ImGui::ColorEdit3(label, col3, flags);
 }
 
@@ -750,6 +768,17 @@ bool ColorEdit4(const char* label, float* col4, ImGuiColorEditFlags flags)
         return sw::Color(label, col4, 4);
     if (gui::style() == 2)
         return rw::Color(label, col4, 4);
+    if (gui::style() == 5)
+    {
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 9.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 12.0f);
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(1, 1, 1, 0.08f));
+        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(1, 1, 1, 0.14f));
+        const bool changed = gui::sLGlass::colorEdit3(label, col4, 4);
+        ImGui::PopStyleColor(2);
+        ImGui::PopStyleVar(2);
+        return changed;
+    }
     return ImGui::ColorEdit4(label, col4, flags);
 }
 
@@ -761,6 +790,8 @@ bool CSlider(const char* label, float* v, float v_min, float v_max, const char* 
         return rw::Slider(label, v, v_min, v_max, format);
     if (gui::style() == 4)
         return SliderPacket(label, v, v_min, v_max, format, false);
+    if (gui::style() == 5)
+        return gui::sLGlass::slider(label, v, v_min, v_max, format, false);
     return SliderWinUI(label, v, v_min, v_max, format, false);
 }
 
@@ -776,6 +807,17 @@ bool CSlider(const char* label, int* v, int v_min, int v_max, const char* format
         if (!SliderPacket(label, &fv, (float)v_min, (float)v_max, format, true))
             return false;
         *v = (int)(fv >= 0.0f ? fv + 0.5f : fv - 0.5f);
+        return true;
+    }
+    if (gui::style() == 5)
+    {
+        float fv = static_cast<float>(*v);
+        if (!gui::sLGlass::slider(label, &fv, static_cast<float>(v_min),
+                             static_cast<float>(v_max), format, true))
+            return false;
+        const int iv = static_cast<int>(fv >= 0.0f ? fv + 0.5f : fv - 0.5f);
+        if (iv == *v) return false;
+        *v = iv;
         return true;
     }
     float fv = (float)*v;

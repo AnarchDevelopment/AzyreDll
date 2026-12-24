@@ -15,6 +15,7 @@
 #include "Modules/impl/Interface/Style/sSolstice/sSolstice.hpp"
 #include "Modules/impl/Interface/Style/sRise/sRise.hpp"
 #include "Modules/impl/Interface/Style/sGlass/sGlass.hpp"
+#include "Modules/impl/Interface/Style/sLGlass/sLGlass.hpp"
 #include "Modules/impl/Interface/Style/sPacket/sPacket.hpp"
 #include "Render/DX11.hpp"
 #include "Render/D2D/D2D.hpp"
@@ -92,8 +93,7 @@ void setHudEditing(bool v)
         return;
     g_hudEditing = v;
     // Mantiene sincronizado el OR de captura con el pipeline de input (flanco
-    // de uiOwns). El puntero del juego no se toca: la UI usa el cursor
-    // software de ImGui cuando el real esta oculto.
+    // de uiOwns). El sistema de input actualiza el cursor nativo.
     input::refreshUiCapture();
 }
 
@@ -436,7 +436,8 @@ void render()
 
     // Solstice and Rise draw their own backdrop surfaces; avoid a second
     // composite (D2D or native Glass) over the same menu rectangle.
-    blur::setMenuGlass(gui::blurMode() == 0 && gui::style() != 3 && gui::style() != 4);
+    blur::setMenuGlass(gui::blurMode() == 0 && gui::style() != 3 &&
+                       gui::style() != 4 && gui::style() != 5);
 
     float dt = ImGui::GetIO().DeltaTime;
     float speed = dt * 9.0f;
@@ -462,6 +463,8 @@ void render()
         gui::sGlass::render(g_anim);
     else if (gui::style() == 4)
         gui::sPacket::render(g_anim);
+    else if (gui::style() == 5)
+        gui::sLGlass::render(g_anim);
     else
         gui::sAzyre::render(g_anim);
 }

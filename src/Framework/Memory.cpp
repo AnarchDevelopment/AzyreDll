@@ -299,7 +299,8 @@ static bool allFull(const std::vector<VtableQuery>& queries, const std::vector<s
     return true;
 }
 
-size_t scanMulti(const std::vector<VtableQuery>& queries, std::vector<std::vector<uintptr_t>>& out)
+size_t scanMulti(const std::vector<VtableQuery>& queries, std::vector<std::vector<uintptr_t>>& out,
+                 const std::function<bool(const std::vector<std::vector<uintptr_t>>&)> &shouldStop)
 {
     out.assign(queries.size(), {});
     if (queries.empty())
@@ -336,7 +337,8 @@ size_t scanMulti(const std::vector<VtableQuery>& queries, std::vector<std::vecto
             uintptr_t start = (reinterpret_cast<uintptr_t>(mbi.BaseAddress) + 7) & ~uintptr_t(7);
             uintptr_t end = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + regionSize;
 
-            while (start + sizeof(uintptr_t) <= end && !allFull(queries, out))
+            while (start + sizeof(uintptr_t) <= end && !allFull(queries, out) &&
+                   !(shouldStop && shouldStop(out)))
             {
                 size_t chunkLen = (size_t)(end - start);
                 if (chunkLen > kChunk)
@@ -373,6 +375,8 @@ size_t scanMulti(const std::vector<VtableQuery>& queries, std::vector<std::vecto
         }
 
         addr = next;
+        if (shouldStop && shouldStop(out))
+            break;
     }
 
     size_t total = 0;

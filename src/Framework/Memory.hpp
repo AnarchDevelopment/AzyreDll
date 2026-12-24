@@ -59,7 +59,8 @@ struct VtableQuery
     size_t maxCount = 1;
 };
 
-size_t scanMulti(const std::vector<VtableQuery>& queries, std::vector<std::vector<uintptr_t>>& out);
+size_t scanMulti(const std::vector<VtableQuery>& queries, std::vector<std::vector<uintptr_t>>& out,
+                 const std::function<bool(const std::vector<std::vector<uintptr_t>>&)> &shouldStop = {});
 
 uintptr_t findByVtable(uintptr_t vtableRva, const ValidateFn& validate = {});
 size_t findAllByVtable(uintptr_t vtableRva, std::vector<uintptr_t>& out, size_t maxCount,

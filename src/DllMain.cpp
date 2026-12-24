@@ -12,8 +12,11 @@
 #include "Input/MouseHook.hpp"
 #include "Scripting/Scripting.hpp"
 #include "SDK/UI/Hooks/ChatHook.hpp"
+#include "SDK/UI/MainMenuActions.hpp"
 #include "SDK/Gameplay/Effects.hpp"
 #include "SDK/Core/Game.hpp"
+#include "SDK/World/LocalCape.hpp"
+#include "SDK/UI/ScrollView.hpp"
 #include "Modules/impl/Interface/Interface.hpp"
 
 #ifdef _MSC_VER
@@ -65,9 +68,14 @@ static DWORD WINAPI Bootstrap(LPVOID)
     {
         MC_LOG("[BOOT] 10: game scanner...");
         mc::Game::get().install();
+        MC_LOG("[BOOT] 10c: start-menu detector...");
+        mc::mainmenu::install();
         MC_LOG("[BOOT] 10a: hotbar easing hook...");
         if (!mc::gui::installSlotEasingHook())
             MC_LOG_ERROR("[Interface] failed to install Slot Easing hook");
+        MC_LOG("[BOOT] 10b: native menu smooth scrolling hook...");
+        if (!mc::scrollview::install())
+            MC_LOG_ERROR("[Interface] failed to install native Smooth Scrolling hooks");
         MC_LOG("[BOOT] 11: chat hook...");
         mc::chathook::install();
         MC_LOG("[BOOT] 12: effects hook...");
@@ -110,8 +118,11 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID)
         mc::wheel::uninstall();
         mc::mousehook::uninstall();
         mc::chathook::uninstall();
+        mc::mainmenu::uninstall();
         mc::effects::uninstall();
+        mc::scrollview::uninstall();
         mc::gui::uninstallSlotEasingHook();
+        mc::localcape::uninstall();
         mc::ModuleManager::get().shutdownAll();
         mc::spotify::shutdown();
         mc::Game::get().uninstall();

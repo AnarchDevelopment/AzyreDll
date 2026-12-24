@@ -6,6 +6,9 @@
 #include "SDK/Core/Game.hpp"
 #include "SDK/UI/Hooks/KeyGateHook.hpp"
 
+#include <algorithm>
+#include <cstring>
+
 #ifdef _MSC_VER
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.UI.Core.h>
@@ -36,18 +39,6 @@ static std::atomic<bool> g_windowActive{true};
 // como fallback cuando WindowFromPoint no resuelve (menu principal, pantallas
 // nativas): sin posicion no hay ventana hovered y el scroll se pierde.
 static ImVec2 g_lastValidMouse(-FLT_MAX, -FLT_MAX);
-// Escala cliente -> DisplaySize del ultimo calculo de posicion. Los deltas del
-// raw input llegan en pixeles del cliente y hay que llevarlos a la escala de la UI.
-static float g_uiScaleX = 1.0f;
-static float g_uiScaleY = 1.0f;
-// Cursor VIRTUAL de la UI. Con el puntero del CoreWindow oculto (gameplay)
-// Windows congela GetCursorPos: el juego mueve la camara con los deltas del raw
-// y la posicion absoluta deja de cambiar. ImGui necesita una posicion propia, asi
-// que mientras la UI captura se mueve este cursor con esos mismos deltas. Si el
-// puntero real SI se mueve (menu principal, pantallas nativas) se re-ancla a el.
-static ImVec2 g_virtualCursor(-FLT_MAX, -FLT_MAX);
-static bool g_virtualActive = false;
-static POINT g_prevPhys{0, 0};
 // HWND real del CoreWindow del juego, resuelto por clase + PID. En UWP
 // WindowFromPoint puede devolver el HWND del host (ApplicationFrameHost) o
 // nada, y entonces el cursor deja de resolver fuera de mundo (menu principal,
@@ -91,12 +82,7 @@ static std::atomic<int> g_pointerEvents{0};
 static std::atomic<int> g_wheelEvents{0};
 static std::atomic<int> g_charEvents{0};
 #endif
-// Cursor del JUEGO. En gameplay el cliente oculta su puntero y el mouse mueve
-// la camara; en las pantallas nativas (inventario, pausa, chat) muestra el
-// suyo. Nuestra UI NUNCA escribe PointerCursor: en su lugar dibuja el cursor
-// software de ImGui cuando el real esta oculto.
-// Ultimo estado del OR de captura de UI. Vive fuera de updateFrame para que
-// refreshUiCapture() lo deje sincronizado con el flanco automatico.
+// Track UI ownership for input routing. The native cursor is managed on the CoreWindow thread.
 static bool lastUiOwns = false;
 
 #ifdef _MSC_VER
@@ -118,12 +104,7 @@ struct WinRTTokens
 static WinRTTokens g_tokens{};
 #endif
 
-// El juego decide cuando su puntero es visible: en gameplay lo oculta (el mouse
-// mueve la camara) y en las pantallas nativas (inventario, pausa, chat) pone un
-// Arrow en el CoreWindow. NUNCA escribimos PointerCursor: pisarlo era lo que
-// dejaba al juego sin cursor y sin scroll y lo que mostraba el puntero en
-// gameplay. Nuestra UI usa el cursor SOFTWARE de ImGui solo cuando el real esta
-// oculto; si el juego ya muestra el suyo, se reutiliza ese y no se dibuja nada.
+// Observe the Windows cursor state for diagnostics and native screen transitions.
 static bool RealCursorVisible()
 {
     CURSORINFO ci{};
@@ -590,6 +571,7 @@ void updateFrame()
 
     POINT p{};
     bool posValid = false;
+    float cursorScaleX = 1.0f, cursorScaleY = 1.0f;
     if (GetCursorPos(&p))
     {
         HWND under = WindowFromPoint(p);
@@ -608,10 +590,10 @@ void updateFrame()
                 {
                     float sx = io.DisplaySize.x / (float)rc.right;
                     float sy = io.DisplaySize.y / (float)rc.bottom;
+                    cursorScaleX = sx;
+                    cursorScaleY = sy;
                     p.x = (LONG)(p.x * sx);
                     p.y = (LONG)(p.y * sy);
-                    g_uiScaleX = sx;
-                    g_uiScaleY = sy;
                 }
                 posValid = true;
             }
@@ -634,74 +616,82 @@ void updateFrame()
                 {
                     float sx = io.DisplaySize.x > 0.0f ? io.DisplaySize.x / (float)rc.right : 1.0f;
                     float sy = io.DisplaySize.y > 0.0f ? io.DisplaySize.y / (float)rc.bottom : 1.0f;
+                    cursorScaleX = sx;
+                    cursorScaleY = sy;
                     p.x = (LONG)(cp.x * sx);
                     p.y = (LONG)(cp.y * sy);
-                    g_uiScaleX = sx;
-                    g_uiScaleY = sy;
                     posValid = true;
                 }
             }
         }
     }
 
-    // Deltas del mouse de ESTE frame: la unica posicion fiable cuando el puntero
-    // del CoreWindow esta oculto (GetCursorPos congelada).
     int mdx = 0, mdy = 0;
     wheel::consumeMouseDelta(mdx, mdy);
 
-    if (uiOwns)
+    ImVec2 mousePos(-FLT_MAX, -FLT_MAX);
+    static ImVec2 virtualCursor(-FLT_MAX, -FLT_MAX);
+    static ImVec2 lastPhysical(-FLT_MAX, -FLT_MAX);
+    static bool virtualActive = false;
+    static bool rawCursorActive = false;
+    const ImVec2 physical = posValid ? ImVec2((float)p.x, (float)p.y)
+                                     : ImVec2(-FLT_MAX, -FLT_MAX);
+    if (uiOwns && g_windowActive.load() && !realVisible)
     {
-        const bool realMoved = posValid && (p.x != g_prevPhys.x || p.y != g_prevPhys.y);
-        if (!g_virtualActive || realMoved)
+        if (!virtualActive)
         {
-            // Ancla: posicion real si resolvio; si no, la ultima buena; si no,
-            // el centro de la pantalla (el panel siempre aparece con puntero).
-            if (posValid)
-                g_virtualCursor = ImVec2((float)p.x, (float)p.y);
-            else if (g_lastValidMouse.x > -FLT_MAX)
-                g_virtualCursor = g_lastValidMouse;
-            else
-                g_virtualCursor = ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f);
-            g_virtualActive = true;
-            mdx = 0;
-            mdy = 0;
+            virtualCursor = posValid ? physical :
+                ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f);
+            virtualActive = true;
+            rawCursorActive = false;
         }
-        g_virtualCursor.x += (float)mdx * g_uiScaleX;
-        g_virtualCursor.y += (float)mdy * g_uiScaleY;
-        const float maxX = io.DisplaySize.x > 1.0f ? io.DisplaySize.x - 1.0f : 0.0f;
-        const float maxY = io.DisplaySize.y > 1.0f ? io.DisplaySize.y - 1.0f : 0.0f;
-        g_virtualCursor.x = g_virtualCursor.x < 0.0f ? 0.0f : (g_virtualCursor.x > maxX ? maxX : g_virtualCursor.x);
-        g_virtualCursor.y = g_virtualCursor.y < 0.0f ? 0.0f : (g_virtualCursor.y > maxY ? maxY : g_virtualCursor.y);
-        io.MousePos = g_virtualCursor;
+        else if (mdx != 0 || mdy != 0)
+        {
+            rawCursorActive = true;
+            virtualCursor.x += (float)mdx * cursorScaleX;
+            virtualCursor.y += (float)mdy * cursorScaleY;
+        }
+        else if (!rawCursorActive && posValid && (physical.x != lastPhysical.x || physical.y != lastPhysical.y))
+        {
+            virtualCursor = physical;
+        }
+        virtualCursor.x = clampf(virtualCursor.x, 0.0f, (std::max)(0.0f, io.DisplaySize.x - 1.0f));
+        virtualCursor.y = clampf(virtualCursor.y, 0.0f, (std::max)(0.0f, io.DisplaySize.y - 1.0f));
+        mousePos = virtualCursor;
     }
     else
     {
-        g_virtualActive = false;
+        virtualActive = false;
         if (posValid)
-            io.MousePos = ImVec2((float)p.x, (float)p.y);
+            mousePos = physical;
         else if (g_windowActive.load() && g_lastValidMouse.x > -FLT_MAX)
-        {
-            // Fuera de mundo (menu principal, pantallas del juego) WindowFromPoint
-            // no resuelve al proceso: sin posicion valida ImGui no tiene ventana
-            // hovered y la rueda se pierde. Se conserva la ultima posicion buena
-            // mientras el cliente siga en primer plano.
-            io.MousePos = g_lastValidMouse;
-        }
-        else
-            io.MousePos = ImVec2(-FLT_MAX, -FLT_MAX);
+            mousePos = g_lastValidMouse;
     }
+    lastPhysical = physical;
+
+    // ImGui's modern input queue owns mouse state. Direct writes to
+    // io.MousePos/MouseDown are not reliable with the 1.92 backend and can
+    // leave every custom control visually present but impossible to click.
+    io.AddMousePosEvent(mousePos.x, mousePos.y);
 
     if (posValid)
     {
         g_lastValidMouse = ImVec2((float)p.x, (float)p.y);
-        g_prevPhys = p;
     }
 
-    io.MouseDown[0] = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-    io.MouseDown[1] = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
-    io.MouseDown[2] = (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0;
-    io.MouseDown[3] = (GetAsyncKeyState(VK_XBUTTON1) & 0x8000) != 0;
-    io.MouseDown[4] = (GetAsyncKeyState(VK_XBUTTON2) & 0x8000) != 0;
+    static constexpr int mouseVirtualKeys[] = {
+        VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2,
+    };
+    static bool mouseWasDown[std::size(mouseVirtualKeys)]{};
+    for (int button = 0; button < static_cast<int>(std::size(mouseVirtualKeys)); ++button)
+    {
+        const bool down = (GetAsyncKeyState(mouseVirtualKeys[button]) & 0x8000) != 0;
+        if (down != mouseWasDown[button])
+        {
+            io.AddMouseButtonEvent(button, down);
+            mouseWasDown[button] = down;
+        }
+    }
 
     // ImGui >= 1.87: la escritura directa de io.MouseWheel es obsoleta
     // (EndFrame la zeroea y solo los EVENTOS la repueblan en NewFrame).
@@ -745,21 +735,7 @@ void updateFrame()
         }
     }
 
-    // En UWP GetCursorInfo puede quedarse en CURSOR_SHOWING=0 incluso cuando
-    // el juego ha habilitado su CoreCursor para inventario/pausa. Detectamos
-    // ese estado por PointerCursor, sin escribir la propiedad, y dibujamos el
-    // cursor software cuando Windows no presenta uno real.
-    bool corePointerAvailable = false;
-#ifdef _MSC_VER
-    try
-    {
-        corePointerAvailable = g_coreWindow && (g_coreWindow.PointerCursor() ? true : false);
-    }
-    catch (...)
-    {
-    }
-#endif
-    io.MouseDrawCursor = !realVisible && (uiOwns || corePointerAvailable);
+    io.MouseDrawCursor = false;
 
     io.KeyCtrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
     io.KeyShift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
