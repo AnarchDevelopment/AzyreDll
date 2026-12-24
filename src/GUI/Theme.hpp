@@ -183,7 +183,7 @@ inline void apply()
 
     c[ImGuiCol_TextSelectedBg] = ImVec4(Accent.x, Accent.y, Accent.z, 0.35f);
     c[ImGuiCol_DragDropTarget] = Accent;
-    c[ImGuiCol_NavHighlight] = Accent;
+    c[ImGuiCol_NavCursor] = Accent;
     c[ImGuiCol_NavWindowingHighlight] = ImVec4(1.0f, 1.0f, 1.0f, 0.70f);
     c[ImGuiCol_NavWindowingDimBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.60f);
     c[ImGuiCol_ModalWindowDimBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.55f);
