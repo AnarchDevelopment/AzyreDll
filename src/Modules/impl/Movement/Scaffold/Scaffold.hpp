@@ -31,6 +31,8 @@ public:
         kNormal = 0,
         kTelly = 1,
         kRewind = 2,
+        kAndromeda = 3,
+        kAdaptive = 4,
     };
 
     enum PlaceMode
@@ -53,6 +55,10 @@ public:
             return "Telly";
         if (mode_ == kRewind)
             return "Rewind";
+        if (mode_ == kAndromeda)
+            return "Andromeda";
+        if (mode_ == kAdaptive)
+            return "Adaptive";
         if (towerMode_ == 1)
             return "Vel";
         if (towerMode_ == 2)
@@ -88,12 +94,14 @@ private:
     bool allowMovement_ = false;
     bool swing_ = false;
     int rotateMode_ = 0; // 0=None, 1=Normal, 2=Down, 3=Backwards, 4=Reverse, 5=Advanced
-    float tellyLead_ = 0.25f;  // predicción XZ de aterrizaje (s)
     int rewindDelayMs_ = 80;   // cadencia de place en RewindSide
+    float adaptiveLead_ = 0.22f; // predicción por velocidad para Adaptive (s)
 
     // Estado (Solstice: mStartY/mIsTowering/mLastSlot/mLastSwitchTime)
     float mStartY_ = 0.0f;
     bool mIsTowering_ = false;
+    // 0=bridge floor, 1=raised head-hitter support, 2=upper head-hitter block.
+    int andromedaPhase_ = 0;
     int mLastSlot_ = -1;
     int mLastInventorySlot_ = -1;
     int mServerSlot_ = -1;

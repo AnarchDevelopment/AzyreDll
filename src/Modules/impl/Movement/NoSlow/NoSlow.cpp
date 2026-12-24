@@ -5,6 +5,7 @@
 #include "Framework/Log.hpp"
 #include "Framework/Memory.hpp"
 #include "SDK/Core/Game.hpp"
+#include "SDK/Client/MoveInputHandler.hpp"
 
 #include <imgui.h>
 #include <windows.h>
@@ -14,6 +15,9 @@
 namespace mc {
 
 namespace {
+
+constexpr float kVanillaSprintSpeed = 0.30f;
+constexpr float kVanillaWalkSpeed = 0.123f;
 
 // Teclas de movimiento (WASD). El slow solo pesa si hay desplazamiento
 // intencionado: sin input no se escribe velocidad (nada de aceleron parado).
@@ -48,12 +52,15 @@ void NoSlow::onEnable()
 {
     freeSpeed_ = 0.0f;
     writes_ = 0;
+    if (!MoveInputHandler::installNoSlowHook())
+        MC_LOG_ERROR("[NoSlow] Native movement hook unavailable");
 }
 
 void NoSlow::onDisable()
 {
     freeSpeed_ = 0.0f;
     usingItem_ = false;
+    MoveInputHandler::uninstallNoSlowHook();
 }
 
 void NoSlow::onTick()
@@ -63,6 +70,7 @@ void NoSlow::onTick()
     {
         freeSpeed_ = 0.0f;
         usingItem_ = false;
+        MoveInputHandler::setNoSlowMovementMultiplier(1.0f);
         return;
     }
 
@@ -70,7 +78,10 @@ void NoSlow::onTick()
     Vec3 vel = local.velocity();
     const float speed = vecLength2D(vel);
     if (!std::isfinite(speed) || !std::isfinite(vel.y))
+    {
+        MoveInputHandler::setNoSlowMovementMultiplier(1.0f);
         return;
+    }
 
     float fwd = 0.0f;
     float str = 0.0f;
@@ -81,9 +92,12 @@ void NoSlow::onTick()
     // Solo se muestrea cuando el jugador no esta usando item. Con input y
     // movimiento real, esa es la velocidad que el slow intenta recortar;
     // sin input se deja decaer para no arrastrar inercia de hace rato.
-    usingItem_ = local.isUsingItem();
+    // ticksUsingItem is the reliable native state; mouse state covers the
+    // first frame before the game advances that counter.
+    usingItem_ = local.isUsingItem() || keyDown(VK_RBUTTON);
     if (!usingItem_)
     {
+        MoveInputHandler::setNoSlowMovementMultiplier(1.0f);
         if (hasInput && speed > 0.02f)
             freeSpeed_ = speed;
         else if (!hasInput && freeSpeed_ > 0.0f)
@@ -92,41 +106,47 @@ void NoSlow::onTick()
     }
 
     if (onlyGround_ && !local.onGround())
+    {
+        MoveInputHandler::setNoSlowMovementMultiplier(1.0f);
         return;
+    }
     if (!hasInput)
+    {
+        MoveInputHandler::setNoSlowMovementMultiplier(1.0f);
         return; // usando item parado: el vanilla ya lo deja quieto
+    }
 
-    const float target = std::min(freeSpeed_, maxSpeed_);
+    const float target = freeSpeed_ >= 0.02f
+        ? std::min(freeSpeed_, kVanillaSprintSpeed)
+        : kVanillaWalkSpeed;
     if (target < 0.02f)
+    {
+        MoveInputHandler::setNoSlowMovementMultiplier(1.0f);
         return;
+    }
 
-    // Ya va igual o mas rapido: no tocar. Asi nunca se suma velocidad.
+    // Keep a previously learned bypass multiplier through the use session;
+    // resetting it as soon as speed recovered caused a 20Hz on/off oscillation.
     if (speed >= target - 0.005f)
         return;
 
-    Vec3 dir = wishDirFromYaw(local.yaw(), fwd, str);
-    if (vecLength2D(dir) < 0.01f)
-        return;
-
-    // Reposicion del tick: solo X/Z. La Y queda intacta (gravedad y salto
-    // siguen siendo del juego).
-    vel.x = dir.x * target;
-    vel.z = dir.z * target;
-    local.setVelocity(vel);
+    // Scale the native movement vector at its consumption point. Writing the
+    // Actor velocity from Present was too late and was overwritten by the
+    // next physics step.
+    const float multiplier = std::clamp(target / speed, 1.0f, 5.0f);
+    MoveInputHandler::setNoSlowMovementMultiplier(multiplier);
 
     if (debug_)
     {
         ++writes_;
         if ((writes_ % 20) == 1)
-            MC_LOG("[NoSlow] restore %.3f -> %.3f (free=%.3f cap=%.3f)",
-                   speed, target, freeSpeed_, maxSpeed_);
+            MC_LOG("[NoSlow] input scale %.2f (speed=%.3f free=%.3f)",
+                   multiplier, speed, freeSpeed_);
     }
 }
 
 void NoSlow::drawSettings()
 {
-    widgets::CSlider("Max speed##ns", &maxSpeed_, 0.15f, 0.50f, "%.3f");
-    ImGui::TextDisabled("0.216 walk / 0.30 sprint (blocks per tick)");
     widgets::Checkbox("Only on ground##ns", &onlyGround_);
     widgets::Checkbox("Debug##ns", &debug_);
 

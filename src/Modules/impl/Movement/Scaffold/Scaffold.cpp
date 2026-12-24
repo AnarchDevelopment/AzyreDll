@@ -19,6 +19,7 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <climits>
 #include <exception>
@@ -27,6 +28,8 @@
 namespace mc {
 
 namespace {
+
+std::vector<BlockPos> adaptivePlacedThisTick;
 
 bool keyDown(int vk)
 {
@@ -189,6 +192,74 @@ bool getClosestPlacePos(const BlockSource& bs, int cx, int cy,
     return false;
 }
 
+// Select a supported, replaceable cell intersecting the player's predicted
+// ground footprint. Sampling the actual horizontal motion keeps the bridge
+// under diagonal/high-speed movement instead of projecting only from yaw.
+bool getAdaptivePlacePos(const BlockSource& bs, const Vec3& pos, const Vec3& direction,
+                         float lead, int y, const std::vector<BlockPos>& alreadyPlaced,
+                         int& ox, int& oz)
+{
+    const float halfWidth = 0.30f;
+    const float sampleStep = 0.12f;
+    const int samples = std::clamp(static_cast<int>(std::ceil(lead / sampleStep)), 1, 24);
+    float bestScore = FLT_MAX;
+    bool found = false;
+    std::vector<BlockPos> checked;
+    checked.reserve(32);
+
+    for (int sample = 0; sample <= samples; ++sample)
+    {
+        const float distance = lead * static_cast<float>(sample) / static_cast<float>(samples);
+        const float px = pos.x + direction.x * distance;
+        const float pz = pos.z + direction.z * distance;
+        const int minX = static_cast<int>(std::floor(px - halfWidth + 0.001f));
+        const int maxX = static_cast<int>(std::floor(px + halfWidth - 0.001f));
+        const int minZ = static_cast<int>(std::floor(pz - halfWidth + 0.001f));
+        const int maxZ = static_cast<int>(std::floor(pz + halfWidth - 0.001f));
+
+        for (int x = minX; x <= maxX; ++x)
+        {
+            for (int z = minZ; z <= maxZ; ++z)
+            {
+                const bool seen = std::any_of(checked.begin(), checked.end(),
+                    [x, y, z](const BlockPos& block) {
+                        return block.x == x && block.y == y && block.z == z;
+                    });
+                if (seen)
+                    continue;
+                checked.emplace_back(x, y, z);
+
+                const bool already = std::any_of(alreadyPlaced.begin(), alreadyPlaced.end(),
+                    [x, y, z](const BlockPos& block) {
+                        return block.x == x && block.y == y && block.z == z;
+                    });
+                if (already || !isPlaceableCell(bs, x, y, z) ||
+                    getBlockPlaceFace(bs, x, y, z) < 0)
+                    continue;
+
+                const float dx = static_cast<float>(x) + 0.5f - pos.x;
+                const float dz = static_cast<float>(z) + 0.5f - pos.z;
+                const float along = dx * direction.x + dz * direction.z;
+                const float lateral = std::fabs(dx * direction.z - dz * direction.x);
+                // Keep a small allowance for the rear half of the current
+                // footprint, but reject candidates outside the travel lane.
+                if (along < -0.40f || along > lead + 0.75f || lateral > 0.78f)
+                    continue;
+
+                const float score = along + lateral * 0.30f;
+                if (!found || score < bestScore)
+                {
+                    bestScore = score;
+                    ox = x;
+                    oz = z;
+                    found = true;
+                }
+            }
+        }
+    }
+    return found;
+}
+
 // Puerto de Scaffold::getRotBasedPos (Solstice): celda a `yPos` a `extend`
 // bloques en la direccion de VISTA del player (yaw + 90 -> cos/sin).
 void getRotBasedPos(const LocalPlayer& lp, float extend, float yPos, int& ox, int& oy, int& oz)
@@ -282,6 +353,8 @@ void Scaffold::onEnable()
     rot::clear(rot::PrioMovement);
     mStartY_ = 0.0f;
     mIsTowering_ = false;
+    andromedaPhase_ = 0;
+    adaptivePlacedThisTick.clear();
     mLastSlot_ = -1;
     mLastInventorySlot_ = -1;
     mServerSlot_ = -1;
@@ -317,6 +390,8 @@ void Scaffold::onEnable()
 
 void Scaffold::onDisable()
 {
+    andromedaPhase_ = 0;
+    adaptivePlacedThisTick.clear();
     rotation_helper::clearClientRotation(rot::PrioMovement);
     rot::clear(rot::PrioMovement);
     Game& game = Game::get();
@@ -556,34 +631,45 @@ bool Scaffold::tickPlace(const LocalPlayer& lp,
     // el instante del despegue con space. Si solo se miraba space, al
     // soltarlo en el aire la rotacion dejaba de adaptarse.
     bool tellyAir = (mode_ == kTelly) && isMoving && (!mlp.onGround() || space);
+    const bool tellyLaunch = (mode_ == kTelly) && isMoving && mlp.onGround() && space;
+    const bool adaptiveTarget = mode_ == kAdaptive;
+    Vec3 adaptiveDirection{};
+    float adaptiveHorizon = 0.0f;
+    const auto tellyMovementYaw = [&]() {
+        Vec3 direction = wishDirFromYaw(mlp.yaw(), axisOf('S', 'W'), strafe);
+        if (vecLength2D(direction) < 0.01f && vecLength2D(vel) > 0.01f)
+            direction = Vec3{vel.x, 0.0f, vel.z};
+        return vecLength2D(direction) > 0.01f
+            ? wrapDegrees(rad2deg(std::atan2(-direction.x, direction.z)))
+            : wrapDegrees(mlp.yaw());
+    };
 
     if (tellyAir)
     {
-        // Telly: celda bajo el jugador (con lead XZ segun velocidad mientras
-        // estas en el aire) a mStartY_ — el bloque sobre el que caeras.
-        float px = exact.x;
-        float pz = exact.z;
-        if (!mlp.onGround())
-        {
-            px += vel.x * tellyLead_;
-            pz += vel.z * tellyLead_;
-        }
-        bx = (int)std::floor(px);
+        // Telly Bridge coloca en la huella actual del jugador durante el
+        // salto; el objetivo acompaña el movimiento real y no una predicción
+        // temporal configurable.
+        bx = (int)std::floor(exact.x);
         by = (int)std::floor(mStartY_);
-        bz = (int)std::floor(pz);
+        bz = (int)std::floor(exact.z);
         maxExtend = 0.0f;
 
-        // Rotacion Telly: se PIDE AQUI (al seleccionar target), no tras el
-        // place — el giro debe existir durante toda la ventana aerea aunque
-        // el place falle/reintente. Usa el yaw "Reverse" (direccion de
-        // movimiento + 180) y pitch casi vertical. 400ms: se renueva cada
-        // tick mientras vuelas y no queda pegada mucho despues de aterrizar.
-        if (rotateMode_ != 5)
+        // Rise starts the telly jump by facing the actual travel direction
+        // with a high pitch. Keep this launch rotation distinct from the
+        // selected face rotation applied once the player is airborne.
+        if (tellyLaunch && rotateMode_ > 0)
         {
-            const float clientYaw = reverseYaw(mlp, axisOf('S', 'W'), strafe);
-            rotation_helper::requestClientRotation(mlp, clientYaw, 89.9f, rot::PrioMovement);
-            rot::request(89.9f, clientYaw, 400, rot::PrioMovement);
+            const float movementYaw = tellyMovementYaw();
+            float launchYaw = movementYaw;
+            float launchPitch = 85.0f;
+            if (rotateMode_ == 2)
+                launchPitch = 89.9f;
+            else if (rotateMode_ == 3 || rotateMode_ == 4)
+                launchYaw = wrapDegrees(movementYaw + 180.0f);
+            rotation_helper::requestClientRotation(mlp, launchYaw, launchPitch, rot::PrioMovement);
+            rot::request(launchPitch, launchYaw, 500, rot::PrioMovement);
         }
+
     }
     else if (mode_ == kRewind)
     {
@@ -597,6 +683,39 @@ bool Scaffold::tickPlace(const LocalPlayer& lp,
         bx = (int)std::floor(exact.x + rx * side);
         by = (int)std::floor(mStartY_);
         bz = (int)std::floor(exact.z + rz * side);
+        maxExtend = 0.0f;
+    }
+    else if (adaptiveTarget)
+    {
+        // Prefer measured momentum; use normalized WASD when starting from
+        // rest so diagonal input stays on a true 45-degree travel lane.
+        const float forward = axisOf('S', 'W');
+        const float side = axisOf('A', 'D');
+        Vec3 wish = wishDirFromYaw(mlp.yaw(), forward, side);
+        const float wishLength = vecLength2D(wish);
+        if (wishLength > 0.001f)
+        {
+            wish.x /= wishLength;
+            wish.z /= wishLength;
+        }
+
+        const float horizontalSpeed = vecLength2D(vel);
+        if (horizontalSpeed > 0.04f)
+            adaptiveDirection = Vec3{vel.x / horizontalSpeed, 0.0f, vel.z / horizontalSpeed};
+        else if (wishLength > 0.001f)
+            adaptiveDirection = wish;
+        else
+        {
+            const float yaw = deg2rad(mlp.yaw() + 90.0f);
+            adaptiveDirection = Vec3{std::cos(yaw), 0.0f, std::sin(yaw)};
+        }
+
+        const float leadSpeed = std::max(horizontalSpeed, wishLength > 0.001f ? 0.24f : 0.0f);
+        const float maxLead = std::clamp(range_ * 0.35f, 0.45f, 1.25f);
+        adaptiveHorizon = std::clamp(leadSpeed * adaptiveLead_, 0.45f, maxLead);
+        bx = static_cast<int>(std::floor(exact.x));
+        by = static_cast<int>(std::floor(mStartY_));
+        bz = static_cast<int>(std::floor(exact.z));
         maxExtend = 0.0f;
     }
     else
@@ -615,9 +734,47 @@ bool Scaffold::tickPlace(const LocalPlayer& lp,
     const int desiredX = bx;
     const int desiredY = by;
     const int desiredZ = bz;
-    bool targetResolved = getBlockPlaceFace(bs, bx, by, bz) >= 0;
+    bool targetResolved = false;
+    if (adaptiveTarget)
+    {
+        targetResolved = getAdaptivePlacePos(bs, exact, adaptiveDirection, adaptiveHorizon,
+                                             by, adaptivePlacedThisTick, bx, bz);
+        if (!targetResolved)
+            return false; // No supported cell in the travel footprint: fail closed.
+    }
+    else
+    {
+        targetResolved = getBlockPlaceFace(bs, bx, by, bz) >= 0;
+    }
 
-    if (!targetResolved)
+    // Andromeda's head-hitter must be built from real adjacent support faces.
+    // Build it behind the player over the previous bridge cell: first a block
+    // one level above the deck, then a second block above it. This keeps the
+    // elevated placements outside the player's collision box and gives the
+    // native useItemOn path a valid support for each placement.
+    const bool andromedaOverheadPhase = mode_ == kAndromeda && andromedaPhase_ != 0;
+    if (andromedaOverheadPhase)
+    {
+        if (!space || !isMoving)
+            return false;
+
+        int supportX, supportY, supportZ;
+        getRotBasedPos(mlp, -1.0f, static_cast<float>(by),
+                       supportX, supportY, supportZ);
+        bx = supportX;
+        by = supportY + andromedaPhase_;
+        bz = supportZ;
+        targetResolved = isPlaceableCell(bs, bx, by, bz) &&
+                         getBlockPlaceFace(bs, bx, by, bz) >= 0;
+        if (!targetResolved)
+            return false;
+    }
+    else if (mode_ != kAndromeda)
+    {
+        andromedaPhase_ = 0;
+    }
+
+    if (!targetResolved && !adaptiveTarget)
     {
         int rx, ry, rz;
         if (getClosestPlacePos(bs, desiredX, desiredY, desiredZ,
@@ -630,7 +787,7 @@ bool Scaffold::tickPlace(const LocalPlayer& lp,
         }
     }
 
-    if (targetResolved && !isPlaceableCell(bs, bx, by, bz) &&
+    if (!adaptiveTarget && targetResolved && !isPlaceableCell(bs, bx, by, bz) &&
         maxExtend >= 1.0f && !mIsTowering_)
     {
         const int maxSteps = std::clamp(static_cast<int>(std::floor(maxExtend)), 0, 10);
@@ -723,11 +880,10 @@ bool Scaffold::tickPlace(const LocalPlayer& lp,
         return false;
     }
 
-    // Advanced uses the exact click point on the selected support face. This
-    // request is made before the placement attempt so an airborne bridge can
-    // align its server rotation with the face being targeted, even if this
-    // tick's placement is rejected and retried on the next one.
-    if (rotateMode_ == 5)
+    // Resolve the selected rotation against the actual support face before the
+    // placement attempt. Telly and Adaptive need this early request so a
+    // rejected placement still retries with the matching rotation next frame.
+    if ((adaptiveTarget || tellyAir) && rotateMode_ > 0 && !tellyLaunch)
     {
         const Vec3 eye = mlp.eyePos();
         const float aimX = cx - eye.x;
@@ -740,8 +896,38 @@ bool Scaffold::tickPlace(const LocalPlayer& lp,
             aimYaw -= 360.0f;
         while (aimYaw < -180.0f)
             aimYaw += 360.0f;
-        rotation_helper::requestClientRotation(mlp, aimYaw, aimPitch, rot::PrioMovement);
-        rot::request(aimPitch, aimYaw, 500, rot::PrioMovement);
+        float outYaw = aimYaw;
+        float outPitch = aimPitch;
+        switch (rotateMode_)
+        {
+        case 1:
+            outYaw = mode_ == kTelly ? tellyMovementYaw() : mlp.yaw();
+            outPitch = std::max(outPitch, tellyAir ? 85.0f : 82.0f);
+            break;
+        case 2:
+            outPitch = 89.9f;
+            break;
+        case 3:
+            outYaw = aimYaw + 180.0f;
+            if (outYaw > 180.0f)
+                outYaw -= 360.0f;
+            break;
+        case 4:
+            outYaw = horizontal >= 0.35f
+                         ? aimYaw + 180.0f
+                         : reverseYaw(mlp, axisOf('S', 'W'), strafe);
+            if (outYaw > 180.0f)
+                outYaw -= 360.0f;
+            outPitch = 89.9f;
+            break;
+        default:
+            break;
+        }
+        // Telly and Adaptive both know the exact support face before the
+        // placement call. Publish the chosen style early so a rejected attempt
+        // still aims correctly on the next frame; Rotate=None remains untouched.
+        rotation_helper::requestClientRotation(mlp, outYaw, outPitch, rot::PrioMovement);
+        rot::request(outPitch, outYaw, 500, rot::PrioMovement);
     }
 
     // --- placeBlock (Solstice): el orquestador real del juego ---
@@ -795,6 +981,8 @@ bool Scaffold::tickPlace(const LocalPlayer& lp,
               bx, by, bz, predicted ? 1 : 0, packetSlot);
     }
     const bool ok = sent;
+    if (ok && adaptiveTarget)
+        adaptivePlacedThisTick.emplace_back(bx, by, bz);
     if (inv.valid() && previousInventorySlot >= 0 && previousInventorySlot <= 8 &&
         previousInventorySlot != blockSlot)
         inv.setSelectedSlot(previousInventorySlot);
@@ -874,6 +1062,9 @@ bool Scaffold::tickPlace(const LocalPlayer& lp,
     if (swing_)
         (void)mlp.swing();
 
+    if (mode_ == kAndromeda)
+        andromedaPhase_ = (andromedaPhase_ + 1) % 3;
+
     static ULONGLONG s_lastOk = 0;
     ULONGLONG now = GetTickCount64();
     if (mode_ == kRewind)
@@ -886,7 +1077,7 @@ bool Scaffold::tickPlace(const LocalPlayer& lp,
     // el hook del MovePlayerPacket la aplica al paquete saliente.
     // En Telly se re-ancla SIEMPRE a la cara real (el request temprano
     // solo cubria la ventana aerea mientras el place reintenta).
-    if ((!tellyAir && rotateMode_ > 0) || (mode_ == kTelly && tellyAir))
+    if (rotateMode_ > 0 && !tellyLaunch)
     {
         int ox = 0, oy = 0, oz = 0;
         placeFaceOffset(face, ox, oy, oz);
@@ -934,42 +1125,31 @@ bool Scaffold::tickPlace(const LocalPlayer& lp,
             return reverseYaw(mlp, axisOf('S', 'W'), strafe);
         };
 
-        if (mode_ == kTelly && tellyAir && rotateMode_ != 5)
+        switch (rotateMode_)
         {
-            // Telly: Reverse anclado a la cara del bloque colocado.
+        case 1: // Normal: preserve the target yaw and look slightly down.
+            outYaw = wrapYaw(mode_ == kTelly ? tellyMovementYaw() : mlp.yaw());
+            if (outPitch < (tellyAir ? 85.0f : 82.0f))
+                outPitch = tellyAir ? 85.0f : 82.0f;
+            break;
+        case 2: // Down: near-vertical pitch while retaining target yaw.
+            outYaw = calcYaw;
+            outPitch = 89.9f;
+            break;
+        case 3: // Backwards: face away from the placed block.
+            outYaw = wrapYaw(calcYaw + 180.0f);
+            outPitch = calcPitch;
+            break;
+        case 4: // Reverse: face away from the block/movement direction.
             outYaw = adaptiveReverseYaw(dx, dz);
             outPitch = 89.9f;
-        }
-        else
-        {
-            switch (rotateMode_)
-            {
-            case 1: // Normal (Solstice): yaw propio normalizado, pitch >= 82
-                outYaw = wrapYaw(mlp.yaw());
-                if (outPitch < 82.0f)
-                    outPitch = 82.0f;
-                break;
-            case 2: // Down (Solstice): pitch 89.9 — el yaw QUEDA el
-                    // calculado hacia el bloque (no se toca, como Solstice)
-                outYaw = calcYaw;
-                outPitch = 89.9f;
-                break;
-            case 3: // Backwards (Solstice): yaw del bloque + 180; el
-                    // pitch queda el calculado (sin tocar)
-                outYaw = wrapYaw(calcYaw + 180.0f);
-                outPitch = calcPitch;
-                break;
-            case 4: // Reverse (la rotacion del Telly): espaldas a la CARA
-                    // colocada con pitch casi vertical (89.9); si el bloque
-                    // esta debajo, espaldas a la direccion de movimiento.
-                outYaw = adaptiveReverseYaw(dx, dz);
-                outPitch = 89.9f;
-                break;
-            case 5: // Advanced: getRots exactos al punto de clic de la cara valida
-                outYaw = calcYaw;
-                outPitch = calcPitch;
-                break;
-            }
+            break;
+        case 5: // Advanced: aim at the exact valid click point.
+            outYaw = calcYaw;
+            outPitch = calcPitch;
+            break;
+        default:
+            break;
         }
 
         // Apply the same target to outgoing movement packets and the local
@@ -1014,6 +1194,8 @@ void Scaffold::runTickGuarded()
 
 void Scaffold::onTickImpl()
 {
+    adaptivePlacedThisTick.clear();
+
     // La request de rotacion expira sola (rot::current chequea el
     // expiry); no hace falta limpieza manual — el Present deja de
     // escribir el actor y el paquete sale con la rotacion real.
@@ -1040,6 +1222,8 @@ void Scaffold::onTickImpl()
     // chunks (en server los chunks stale causaban los "deja de funcionar
     // un rato").
     int places = std::max(1, std::min(20, (int)places_));
+    if (mode_ == kAdaptive)
+        places = std::min(places, 4); // At most one placement per footprint cell.
     for (int i = 0; i < places; ++i)
     {
         if (!tickPlace(lp, bs))
@@ -1062,15 +1246,15 @@ nlohmann::json Scaffold::saveSettings() const
         {"allowMovement", allowMovement_},
         {"swing", swing_},
         {"rotateMode", rotateMode_},
-        {"tellyLead", tellyLead_},
         {"rewindDelayMs", rewindDelayMs_},
+        {"adaptiveLead", adaptiveLead_},
     };
 }
 
 void Scaffold::loadSettings(const nlohmann::json& j)
 {
     mode_ = j.value("mode", mode_);
-    if (mode_ < kNormal || mode_ > kRewind)
+    if (mode_ < kNormal || mode_ > kAdaptive)
         mode_ = kNormal;
     placeMode_ = j.value("placeMode", placeMode_);
     if (placeMode_ < kPick || placeMode_ > kSilent)
@@ -1110,12 +1294,12 @@ void Scaffold::loadSettings(const nlohmann::json& j)
     if (rotateMode_ > 5)
         rotateMode_ = 5;
 
-    tellyLead_ = clampf(j.value("tellyLead", tellyLead_), 0.0f, 0.6f);
     rewindDelayMs_ = j.value("rewindDelayMs", rewindDelayMs_);
     if (rewindDelayMs_ < 0)
         rewindDelayMs_ = 0;
     if (rewindDelayMs_ > 250)
         rewindDelayMs_ = 250;
+    adaptiveLead_ = clampf(j.value("adaptiveLead", adaptiveLead_), 0.08f, 0.45f);
 }
 
 void Scaffold::drawSettings()
@@ -1125,8 +1309,8 @@ void Scaffold::drawSettings()
     ImGui::TextDisabled("Use while KillAura is attacking to inspect VInteract action and target ID");
     ImGui::Separator();
 
-    const char* modes[] = {"Normal", "Telly", "RewindSide"};
-    widgets::CCombo("Mode##sc", &mode_, modes, 3);
+    const char* modes[] = {"Normal", "Telly", "RewindSide", "Andromeda", "Adaptive"};
+    widgets::CCombo("Mode##sc", &mode_, modes, 5);
     const char* placeModes[] = {"Pick", "Switch", "Silent"};
     widgets::CCombo("Place mode##sc", &placeMode_, placeModes, 3);
     ImGui::TextDisabled("Pick selects the block slot; Switch keeps your hand; Silent spoofs server equipment");
@@ -1134,9 +1318,8 @@ void Scaffold::drawSettings()
     if (mode_ == kTelly)
     {
         ImGui::Indent();
-        widgets::CSlider("Telly lead##sc", &tellyLead_, 0.0f, 0.6f, "%.2f s");
-        ImGui::TextDisabled("Jump + move + space: places under you mid-air");
-        ImGui::TextDisabled("with a silent 180-degree look (pitch 89.9)");
+        ImGui::TextDisabled("Jump while moving to place under your current footprint");
+        ImGui::TextDisabled("Launch faces your travel direction; airborne rotations use Rotate mode");
         ImGui::Unindent();
     }
     else if (mode_ == kRewind)
@@ -1145,6 +1328,22 @@ void Scaffold::drawSettings()
         widgets::CSlider("Rewind delay##sc", &rewindDelayMs_, 0, 250, "%d ms");
         ImGui::TextDisabled("Side-bridge: places one block toward your strafe");
         ImGui::TextDisabled("Look rotation follows the Rotate mode setting");
+        ImGui::Unindent();
+    }
+    else if (mode_ == kAndromeda)
+    {
+        ImGui::Indent();
+        ImGui::TextDisabled("Builds a 2-block head-hitter over the previous bridge cell");
+        ImGui::TextDisabled("Hold movement + jump, then turn back into the head-hitter");
+        ImGui::Unindent();
+    }
+    else if (mode_ == kAdaptive)
+    {
+        ImGui::Indent();
+        widgets::CSlider("Prediction##sc", &adaptiveLead_, 0.08f, 0.45f, "%.2f s");
+        ImGui::TextDisabled("Tracks velocity and the player's ground footprint, including diagonals");
+        ImGui::TextDisabled("Uses the selected Rotate mode and skips unsupported or unknown cells");
+        ImGui::TextDisabled("Adaptive caps placement bursts at four unique cells per tick");
         ImGui::Unindent();
     }
 
