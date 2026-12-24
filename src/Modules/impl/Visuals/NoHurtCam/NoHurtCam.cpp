@@ -1,8 +1,10 @@
 #include "NoHurtCam.hpp"
 
-#include "Framework/Log.hpp"
+#include "GUI/Widgets.hpp"
+#include "SDK/Gameplay/HurtEffects.hpp"
+#include "Modules/impl/Visuals/Animations/Animations.hpp"
 
-#include <imgui.h>
+#include "Framework/Log.hpp"
 
 namespace mc {
 
@@ -14,43 +16,35 @@ NoHurtCam::NoHurtCam()
 
 void NoHurtCam::onEnable()
 {
-    if (!site_)
+    if (!animations::ensureMatrixRotateHook())
     {
-        static const unsigned char pattern[] = {0x66, 0x0F, 0x6E, 0xBB, 0x24, 0x02, 0x00, 0x00};
-        site_ = patch::patternScanImage(pattern, sizeof(pattern));
-        if (site_)
-            MC_LOG("[NoHurtCam] Pattern found at 0x%p", (void*)site_);
-        else
-            MC_LOG_ERROR("[NoHurtCam] Pattern not found");
+        MC_LOG_ERROR("[NoHurtCam] Failed to activate shared matrix-rotate hook");
+        return;
     }
-
-    if (!site_)
-        return;
-    if (!patch_.init(site_, 8))
-        return;
-
-    static const unsigned char replacement[] = {0x0F, 0x57, 0xFF, 0x90, 0x90, 0x90, 0x90, 0x90};
-    if (patch_.enableInline(replacement, sizeof(replacement)))
-        MC_LOG("[NoHurtCam] Patched (xorps xmm7,xmm7)");
+    applyShakeSetting();
 }
 
 void NoHurtCam::onDisable()
 {
-    patch_.disable();
+    hurteffects::setCameraShakeScale(1.0f);
 }
 
 void NoHurtCam::onShutdown()
 {
-    patch_.disable();
+    hurteffects::setCameraShakeScale(1.0f);
+}
+
+void NoHurtCam::applyShakeSetting()
+{
+    // 0% completely suppresses the native hurt rotations; 100% is vanilla.
+    hurteffects::setCameraShakeScale(shakePercent_ / 100.0f);
 }
 
 void NoHurtCam::drawSettings()
 {
-    if (site_)
-        ImGui::TextDisabled("Site: 0x%llX%s", (unsigned long long)site_,
-                            patch_.enabled ? " (patched)" : "");
-    else
-        ImGui::TextDisabled("Site: searching pattern...");
+    if (widgets::CSlider("Shake Strength##nhc", &shakePercent_, 0.0f, 100.0f,
+                         "%.0f%%"))
+        applyShakeSetting();
 }
 
 MC_REGISTER_MODULE(NoHurtCam);

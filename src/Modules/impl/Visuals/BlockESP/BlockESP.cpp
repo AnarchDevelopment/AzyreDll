@@ -34,6 +34,8 @@ constexpr int BLK_ENDER_CHEST = 130;
 constexpr int BLK_SPAWNER = 52;
 constexpr int BLK_LAVA = 10;
 constexpr int BLK_WATER = 8;
+constexpr int BLK_INVISIBLE_BEDROCK = 95;
+constexpr int BLK_LADDER = 65;
 
 struct FaceQuad
 {
@@ -92,6 +94,8 @@ void BlockESP::buildTargets(std::vector<int>& out) const
     if (mSpawners) out.push_back(BLK_SPAWNER);
     if (mLava)     out.push_back(BLK_LAVA);
     if (mWater)    out.push_back(BLK_WATER);
+    if (mInvisibleBedrock) out.push_back(BLK_INVISIBLE_BEDROCK);
+    if (mLadder) out.push_back(BLK_LADDER);
 }
 
 const char* BlockESP::oreName(int id)
@@ -110,6 +114,8 @@ const char* BlockESP::oreName(int id)
     case BLK_CHEST: return "Chest";
     case BLK_ENDER_CHEST: return "Ender Chest";
     case BLK_SPAWNER: return "Spawner";
+    case BLK_INVISIBLE_BEDROCK: return "Invisible Bedrock";
+    case BLK_LADDER: return "Ladder";
     default: return "Block";
     }
 }
@@ -130,6 +136,8 @@ ImU32 BlockESP::colorFor(int id) const
     case BLK_SPAWNER: return IM_COL32(35, 35, 120, 255);
     case BLK_LAVA: return IM_COL32(255, 100, 0, 255);
     case BLK_WATER: return IM_COL32(50, 100, 255, 255);
+    case BLK_INVISIBLE_BEDROCK: return IM_COL32(190, 100, 245, 255);
+    case BLK_LADDER: return IM_COL32(195, 140, 75, 255);
     default: return IM_COL32(230, 230, 230, 255);
     }
 }
@@ -353,6 +361,7 @@ nlohmann::json BlockESP::saveSettings() const
         {"diamond", mDiamond}, {"emerald", mEmerald}, {"gold", mGold}, {"iron", mIron},
         {"coal", mCoal},       {"redstone", mRedstone}, {"lapis", mLapis}, {"chests", mChests},
         {"spawners", mSpawners}, {"lava", mLava}, {"water", mWater},
+        {"invisibleBedrock", mInvisibleBedrock}, {"ladder", mLadder},
         {"onlyExposed", mOnlyExposed}, {"renderMode", renderMode_},
         {"range", range_}, {"refreshMs", refreshMs_}, {"maxBlocks", maxBlocks_},
     };
@@ -371,6 +380,8 @@ void BlockESP::loadSettings(const nlohmann::json& j)
     mSpawners = j.value("spawners", mSpawners);
     mLava = j.value("lava", mLava);
     mWater = j.value("water", mWater);
+    mInvisibleBedrock = j.value("invisibleBedrock", mInvisibleBedrock);
+    mLadder = j.value("ladder", mLadder);
     mOnlyExposed = j.value("onlyExposed", mOnlyExposed);
     renderMode_ = j.value("renderMode", renderMode_);
     range_ = j.value("range", range_);
@@ -406,6 +417,10 @@ void BlockESP::drawSettings()
     widgets::Checkbox("Lava##besp", &mLava);
     ImGui::SameLine();
     widgets::Checkbox("Water##besp", &mWater);
+
+    widgets::Checkbox("Invisible Bedrock##besp", &mInvisibleBedrock);
+    ImGui::SameLine();
+    widgets::Checkbox("Ladder##besp", &mLadder);
 
     widgets::Checkbox("Only exposed ores##besp", &mOnlyExposed);
 

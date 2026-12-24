@@ -28,6 +28,8 @@ public:
     void loadSettings(const nlohmann::json& j) override;
 
 private:
+    float v4Frames_ = 6.0f;
+    int mode_ = 0; // Actual, V4, Adaptive
     float strength_ = 75.0f; // 1%..99% (exact arst-motion-blur logic: BlendFactor = strength / 100)
 };
 

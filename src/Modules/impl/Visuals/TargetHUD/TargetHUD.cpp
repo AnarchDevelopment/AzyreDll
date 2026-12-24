@@ -317,8 +317,8 @@ bool TargetHUD::updateHealth(const Actor& actor, float maxHealth, float dt)
         lastObservedHealth_ = currentHealth;
     }
 
-    // El unico dano verificable es el que salio por GameMode::attack: cada
-    // impacto trae el dano del arma con la que se golpeo. Con "Custom" se
+    // El unico dano local verificable es el de un VInteractPacket enviado:
+    // cada impacto anotado trae el dano estimado del arma. Con "Custom" se
     // ignora la tabla del arma y se usa el valor calibrado por impacto.
     uint64_t processedHitSequence = lastHitSequence_;
     unsigned hitCount = 0;

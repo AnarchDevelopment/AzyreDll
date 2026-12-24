@@ -85,7 +85,7 @@ private:
     bool showDistance_ = true;
 
     // Vida del objetivo: el server no la replica en esta build, asi que el HUD
-    // descuenta el dano de cada golpe enviado por GameMode::attack.
+    // descuenta el dano estimado de cada paquete de ataque enviado.
     // 0 = arma en mano (tabla por id legacy), 1 = valor fijo por impacto.
     int damageMode_ = 0;
     float customDamage_ = 4.0f;

@@ -61,6 +61,8 @@ private:
     bool mLapis = false;
     bool mChests = false;
     bool mSpawners = false;
+    bool mInvisibleBedrock = false;
+    bool mLadder = false;
 
     bool mOnlyExposed = false;
     int renderMode_ = 2; // 0 = Filled, 1 = Outline, 2 = Both

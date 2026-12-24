@@ -24,17 +24,18 @@ private:
 
     int mode_ = 0;          // 0 = Hold, 1 = Toggle
     int key_ = 0x43;        // 'C'
-    float level_ = 4.0f;    // Nivel de zoom (X)
+    float fov_ = 30.0f;     // FOV ajustable con la rueda
+    float appliedFov_ = 30.0f;
+    bool scroll_ = true;
     bool smooth_ = true;
-    float speed_ = 8.0f;    // Velocidad del lerp (Hold/Toggle)
-    bool scroll_ = true;    // Rueda ajusta el nivel mientras se zoomea
+    float smoothSpeed_ = 8.0f;
     bool smoothCam_ = true; // Camara cinematica mientras se zoomea
-    float camSpeed_ = 1.0f; // Multiplicador del filterAmount (1.0 = OptiFine)
+    float camSpeed_ = 1.0f; // Multiplicador del filtro de camara
 
     // Runtime
     bool zooming_ = false;
     bool keyWasDown_ = false;
-    float factor_ = 1.0f;   // 1.0 = passthrough (sin zoom)
+    bool patchReady_ = false;
     bool listening_ = false;
     bool bindPrev_[256] = {};
 

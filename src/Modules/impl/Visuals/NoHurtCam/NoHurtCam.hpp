@@ -1,7 +1,8 @@
 #pragma once
 
 #include "Modules/Module.hpp"
-#include "SDK/Engine/Memory/CodePatch.hpp"
+
+#include <algorithm>
 
 namespace mc {
 
@@ -15,9 +16,22 @@ public:
     void onShutdown() override;
     void drawSettings() override;
 
+    nlohmann::json saveSettings() const override
+    {
+        return nlohmann::json{{"shakePercent", shakePercent_}};
+    }
+
+    void loadSettings(const nlohmann::json& j) override
+    {
+        shakePercent_ = std::clamp(j.value("shakePercent", shakePercent_),
+                                   0.0f, 100.0f);
+        if (enabled())
+            applyShakeSetting();
+    }
+
 private:
-    uintptr_t site_ = 0;
-    patch::CodePatch patch_;
+    void applyShakeSetting();
+    float shakePercent_ = 0.0f;
 };
 
 }

@@ -3,6 +3,8 @@
 #include "Features/Rotation.hpp"
 #include "Features/RotationHelper.hpp"
 #include "SDK/Core/Game.hpp"
+#include "SDK/Client/MoveInputHandler.hpp"
+#include "Framework/Math.hpp"
 
 #include <cmath>
 
@@ -22,9 +24,13 @@ FreeLook::FreeLook()
 void FreeLook::onEnable()
 {
     actor_ = 0;
+    options_ = 0;
     savedYaw_ = 0.0f;
     savedPitch_ = 0.0f;
+    savedPerspective_ = -1;
     captured_ = false;
+    perspectiveCaptured_ = false;
+    MoveInputHandler::installMovementYawHook();
 }
 
 void FreeLook::onFrame(float /*dt*/)
@@ -32,7 +38,32 @@ void FreeLook::onFrame(float /*dt*/)
     Game& game = Game::get();
     LocalPlayer player = game.localPlayer();
     if (!player.valid() || !player.isLocal())
+    {
+        // Match Solstice's lifecycle: a held FreeLook cannot remain latched
+        // across disconnects or while the local actor is absent.
+        setEnabled(false);
         return;
+    }
+
+    const Client client = game.client();
+    if (client.valid())
+    {
+        const uintptr_t currentOptions = client.optionsAddr();
+        const int perspective = client.perspective();
+        if (currentOptions && perspective >= 0 &&
+            (!perspectiveCaptured_ || options_ != currentOptions))
+        {
+            options_ = currentOptions;
+            savedPerspective_ = perspective;
+            perspectiveCaptured_ = true;
+        }
+
+        // Rise forces rear third-person only for the duration of FreeLook;
+        // preserve the user's original mode and restore it on release.
+        if (perspectiveCaptured_ && options_ == currentOptions &&
+            perspective != off::options::ThirdPersonBack)
+            client.setPerspective(off::options::ThirdPersonBack);
+    }
 
     const uintptr_t currentActor = player.address();
     if (!captured_ || actor_ != currentActor)
@@ -56,6 +87,8 @@ void FreeLook::onFrame(float /*dt*/)
     // Actor yaw/pitch remain available to the game as camera input. The
     // packet hook and render-scoped model helper hold the orientation that
     // was active when FreeLook started.
+    MoveInputHandler::setMovementYawOffset(
+        wrapDegrees(player.yaw() - savedYaw_));
     rot::request(savedPitch_, savedYaw_, kRotationRefreshMs,
                  kFreeLookPriority);
     rotation_helper::requestClientRotation(
@@ -80,8 +113,21 @@ void FreeLook::clearRotation(bool restoreCamera)
 
     rot::clear(kFreeLookPriority);
     rotation_helper::clearClientRotation(kFreeLookPriority);
+    MoveInputHandler::setMovementYawOffset(0.0f);
+    restorePerspective();
     actor_ = 0;
     captured_ = false;
+}
+
+void FreeLook::restorePerspective()
+{
+    if (perspectiveCaptured_ && savedPerspective_ >= 0 &&
+        Game::get().client().optionsAddr() == options_)
+        Game::get().client().setPerspective(savedPerspective_);
+
+    options_ = 0;
+    savedPerspective_ = -1;
+    perspectiveCaptured_ = false;
 }
 
 void FreeLook::onDisable()
@@ -92,6 +138,7 @@ void FreeLook::onDisable()
 void FreeLook::onShutdown()
 {
     clearRotation(true);
+    MoveInputHandler::uninstallMovementYawHook();
 }
 
 MC_REGISTER_MODULE(FreeLook);

@@ -7,6 +7,7 @@
 #include "Input/KeyNames.hpp"
 #include "SDK/Core/Game.hpp"
 #include "SDK/Client/CameraPatch.hpp"
+#include "SDK/Client/Camera.hpp"
 
 #include <imgui.h>
 #include <windows.h>
@@ -18,20 +19,16 @@
 namespace mc {
 
 namespace {
-// Factor de FOV actual (lo lee worldToScreen para que los overlays sigan
-// la proyeccion del zoom). Solo lo toca Zoom::onRender.
-float g_fovFactor = 1.0f;
+float g_fovOverride = 0.0f;
 }
 
-float zoomFovFactor()
+float zoomFovOverride()
 {
-    return g_fovFactor;
+    return g_fovOverride;
 }
-
-// The executable pattern and trampoline layout belong to the SDK's build map.
 
 Zoom::Zoom()
-    : Module("Zoom", "Smooth zoom with scroll adjustment", Category::Visuals, 0)
+    : Module("Zoom", "Adjustable FOV zoom", Category::Visuals, 0)
 {
     markHasSettings();
 }
@@ -56,63 +53,52 @@ bool Zoom::ensurePatch()
         return false;
 
     unsigned char shell[off::camera::ZoomCaveSize] = {};
-
-    // movss xmm0, [rdi+0x1748] — instruccion original (preserva el
-    // comportamiento del juego: sprint, spyglass, etc).
-    memcpy(shell, off::camera::ZoomFovPattern, off::camera::ZoomOverwrittenBytes);
-
-    // mulss xmm0, [rip+disp32] -> factorSlot en cave+24.
-    // RIP tras la instruccion = cave+16 -> disp = 24 - 16 = 8.
-    shell[off::camera::ZoomMultiplyInstructionOffset] = 0xF3;
-    shell[off::camera::ZoomMultiplyInstructionOffset + 1] = 0x0F;
-    shell[off::camera::ZoomMultiplyInstructionOffset + 2] = 0x59;
-    shell[off::camera::ZoomMultiplyInstructionOffset + 3] = 0x05;
-    int32_t disp = (int32_t)off::camera::ZoomFactorSlotOffset - (int32_t)off::camera::ZoomMultiplyRipAfterInstruction;
-    memcpy(shell + off::camera::ZoomMultiplyInstructionOffset + 4, &disp, 4);
-
-    // jmp site+8 (RIP tras el jmp = cave+21).
+    // movss xmm0, [rip+disp32] followed by a jump to the original ret.
+    shell[0] = 0xF3;
+    shell[1] = 0x0F;
+    shell[2] = 0x10;
+    shell[3] = 0x05;
+    const int32_t disp = static_cast<int32_t>(off::camera::ZoomFovSlotOffset - 8);
+    memcpy(shell + 4, &disp, sizeof(disp));
     shell[off::camera::ZoomJumpInstructionOffset] = 0xE9;
-    int32_t relBack = (int32_t)((uintptr_t)(site_ + off::camera::ZoomOverwrittenBytes) - (patch_.caveAddr() + off::camera::ZoomJumpRipAfterInstruction));
-    memcpy(shell + off::camera::ZoomJumpInstructionOffset + 1, &relBack, 4);
-
-    if (!patch_.writeCave(0, shell, off::camera::ZoomJumpRipAfterInstruction))
+    const int32_t relBack = static_cast<int32_t>(
+        (site_ + off::camera::ZoomOverwrittenBytes) -
+        (patch_.caveAddr() + off::camera::ZoomJumpRipAfterInstruction));
+    memcpy(shell + off::camera::ZoomJumpInstructionOffset + 1, &relBack, sizeof(relBack));
+    const float fov = fov_;
+    memcpy(shell + off::camera::ZoomFovSlotOffset, &fov, sizeof(fov));
+    if (!patch_.writeCave(0, shell, sizeof(shell)))
         return false;
-
-    float one = 1.0f;
-    if (!patch_.writeCave(off::camera::ZoomFactorSlotOffset, &one, sizeof(one)))
-        return false;
-
-    if (!patch_.enableJmpToCave())
-        return false;
-    MC_LOG("[Zoom] FOV override active @ 0x%p (cave 0x%p)", (void*)site_,
-           (void*)patch_.caveAddr());
+    appliedFov_ = fov;
     return true;
 }
 
 void Zoom::onEnable()
 {
     zooming_ = false;
-    factor_ = 1.0f;
-    ensurePatch();
+    keyWasDown_ = false;
+    patchReady_ = ensurePatch();
 }
 
 void Zoom::onDisable()
 {
     patch_.disable();
+    patchReady_ = false;
     zooming_ = false;
-    g_fovFactor = 1.0f;
+    g_fovOverride = 0.0f;
 }
 
 void Zoom::onShutdown()
 {
     patch_.disable();
     patch_.freeCave();
-    g_fovFactor = 1.0f;
+    patchReady_ = false;
+    g_fovOverride = 0.0f;
 }
 
 void Zoom::onRender()
 {
-    if (!patch_.enabled)
+    if (!patchReady_)
         return;
 
     ImGuiIO& io = ImGui::GetIO();
@@ -135,36 +121,49 @@ void Zoom::onRender()
     }
     keyWasDown_ = down;
 
-    // --- Scroll ajusta el nivel (estilo OptiFine) ---
+    // Adjust the FOV with the wheel only while zooming outside menus.
     if (scroll_ && zooming_ && !menuOpen && io.MouseWheel != 0.0f)
     {
-        level_ *= powf(1.25f, io.MouseWheel);
-        if (level_ < 1.0f) level_ = 1.0f;
-        if (level_ > 30.0f) level_ = 30.0f;
+        const float wheel = clampf(io.MouseWheel, -10.0f, 10.0f);
+        fov_ = clampf(fov_ / powf(1.25f, wheel), 30.0f, 110.0f);
     }
-
-    // --- Factor suave: 1.0 = sin zoom, 1/level = zoom ---
-    float target = zooming_ ? (1.0f / level_) : 1.0f;
-    if (smooth_)
+    // Blend both zoom transitions and wheel changes using frame time.
+    // Restore the original instruction once the exit transition completes.
+    if (zooming_ || patch_.enabled)
     {
-        factor_ += (target - factor_) * clampf(dt * speed_, 0.0f, 1.0f);
-        if (std::fabs(target - factor_) < 0.0005f)
-            factor_ = target;
-    }
-    else
-    {
-        factor_ = target;
-    }
+        const float baseFov = readGameFov();
+        const float target = zooming_ ? fov_ : baseFov;
+        const float current = patch_.enabled ? appliedFov_ : baseFov;
+        const float k = smooth_ ? 1.0f - expf(-smoothSpeed_ * clampf(dt, 0.0f, 0.1f)) : 1.0f;
+        float next = current + (target - current) * k;
+        if (std::fabs(target - next) < 0.05f)
+            next = target;
 
-    patch_.writeCave(off::camera::ZoomFactorSlotOffset, &factor_, sizeof(factor_));
-    g_fovFactor = factor_;
+        if (!zooming_ && next == target)
+        {
+            patch_.disable();
+        }
+        else
+        {
+            if (next == appliedFov_ ||
+                patch_.writeCave(off::camera::ZoomFovSlotOffset, &next, sizeof(next)))
+            {
+                appliedFov_ = next;
+                if (!patch_.enabled && !patch_.enableJmpToCave())
+                    zooming_ = false;
+            }
+            else
+            {
+                zooming_ = false;
+            }
+        }
+    }
+    g_fovOverride = patch_.enabled ? appliedFov_ : 0.0f;
 
     // ========================================================================
     // Camara cinematica: puerto del MouseFilter de OptiFine 1.8.9. Mientras se
     // zoomea, la rotacion persigue la intencion del mouse con el filtro de
-    // deltas de OptiFine (doble suavizado + clamp anti-spike). La velocidad
-    // (filterAmount) escala con el nivel de zoom: mas zoom = seguimiento mas
-    // rapido, zoom debil = lento y apenas perceptible.
+    // deltas de OptiFine (doble suavizado + clamp anti-spike).
     // ========================================================================
     if (!smoothCam_ || !zooming_)
     {
@@ -200,7 +199,7 @@ void Zoom::onRender()
     }
 
     // Delta que el juego aplico este frame (la intencion del mouse), con el
-    // camino mas corto para el yaw (envuelve en ±180).
+    // camino mas corto para el yaw (envuelve en Â±180).
     float dYaw = fmodf(curYaw - smoothYaw_ + 540.0f, 360.0f) - 180.0f;
     float dPitch = curPitch - smoothPitch_;
 
@@ -208,7 +207,7 @@ void Zoom::onRender()
     // sensibilidad por defecto). Aqui ademas escala con el nivel de zoom:
     // 4x = OptiFine exacto (0.05), 30x = rapido, 1x = muy lento. El "por
     // frame @60fps" se convierte a independiente del framerate.
-    float amount = clampf(0.05f * (level_ * 0.25f) * camSpeed_, 0.005f, 0.6f);
+    float amount = clampf(0.05f * camSpeed_, 0.005f, 0.6f);
     float k = 1.0f - powf(1.0f - amount, dt * 60.0f);
     float lerpK = 1.0f - powf(0.5f, dt * 60.0f);
 
@@ -269,11 +268,11 @@ void Zoom::drawSettings()
             listening_ = true;
     }
 
-    widgets::CSlider("Zoom##zoom", &level_, 1.0f, 30.0f, "%.1fx");
+    widgets::CSlider("FOV##zoom", &fov_, 30.0f, 110.0f, "%.1f");
     widgets::Checkbox("Scroll adjusts zoom##zoom", &scroll_);
-    widgets::Checkbox("Smooth##zoom", &smooth_);
+    widgets::Checkbox("Smooth Zoom##zoom", &smooth_);
     if (smooth_)
-        widgets::CSlider("Smooth Speed##zoom", &speed_, 1.0f, 20.0f, "%.1f");
+        widgets::CSlider("Smooth Speed##zoom", &smoothSpeed_, 1.0f, 20.0f, "%.1f");
     ImGui::Separator();
     widgets::Checkbox("Smooth Camera##zoom", &smoothCam_);
     if (smoothCam_)
@@ -291,10 +290,10 @@ nlohmann::json Zoom::saveSettings() const
     return nlohmann::json{
         {"mode", mode_},
         {"key", key_},
-        {"level", level_},
-        {"smooth", smooth_},
-        {"speed", speed_},
+        {"fov", fov_},
         {"scroll", scroll_},
+        {"smooth", smooth_},
+        {"smoothSpeed", smoothSpeed_},
         {"smoothCam", smoothCam_},
         {"camSpeed", camSpeed_},
     };
@@ -308,14 +307,10 @@ void Zoom::loadSettings(const nlohmann::json& j)
     key_ = j.value("key", key_);
     if (key_ < 0 || key_ > 255)
         key_ = 0x43;
-    level_ = j.value("level", level_);
-    if (level_ < 1.0f)
-        level_ = 1.0f;
-    if (level_ > 30.0f)
-        level_ = 30.0f;
-    smooth_ = j.value("smooth", smooth_);
-    speed_ = j.value("speed", speed_);
+    fov_ = clampf(j.value("fov", fov_), 30.0f, 110.0f);
     scroll_ = j.value("scroll", scroll_);
+    smooth_ = j.value("smooth", smooth_);
+    smoothSpeed_ = clampf(j.value("smoothSpeed", j.value("speed", smoothSpeed_)), 1.0f, 20.0f);
     smoothCam_ = j.value("smoothCam", smoothCam_);
     camSpeed_ = j.value("camSpeed", camSpeed_);
     if (camSpeed_ < 0.25f)

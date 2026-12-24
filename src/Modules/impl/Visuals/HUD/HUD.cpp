@@ -11,7 +11,7 @@
 namespace mc {
 
 HUD::HUD()
-    : Module("HUD", "On-screen player stats", Category::Visuals, 'H')
+    : Module("HUD", "On-screen player stats", Category::Visuals)
 {
     markHasSettings();
 }
