@@ -4,12 +4,11 @@ namespace mc::reach_override {
 
 enum class Owner
 {
-    KillAura,
     ReachModule,
 };
 
-// Multiple features can request a native reach value. The highest active
-// request wins; the original game value is restored when the last owner clears.
+// Temporarily overrides the game's shared reach float at base+0xB52A70.
+// The original value is restored when the final owner clears its request.
 void update(Owner owner, float reach);
 void clear(Owner owner);
 

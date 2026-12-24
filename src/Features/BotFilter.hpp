@@ -13,7 +13,7 @@ inline bool hasKeyword(const std::string& lower)
     static const char* keywords[] = {
         "npc", "shop", "tienda", "merchant", "delivery", "quest", "mision",
         "server", "bot", "youtube", "sub", "review", "rango", "hologram",
-        "warp", "click", "toca",
+        "warp", "click", "toca", "#", " ", "*",
     };
     for (const char* keyword : keywords)
     {

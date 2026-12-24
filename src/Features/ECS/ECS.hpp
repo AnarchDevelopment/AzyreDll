@@ -21,6 +21,7 @@
 
 #include <windows.h>
 
+#include <chrono>
 #include <cmath>
 #include <mutex>
 #include <unordered_map>
@@ -89,14 +90,24 @@ public:
         LocalPlayer local = game.localPlayer();
         syncLocal(local);
 
-        for (const Actor& other : game.remotePlayers())
+        const auto now = std::chrono::steady_clock::now();
+        const auto& remotes = game.remotePlayers();
+        if (now - lastRemoteSync_ >= std::chrono::milliseconds(50))
         {
-            if (!other.valid())
-                continue;
-            syncRemote(other);
+            for (const Actor& other : remotes)
+            {
+                if (!other.valid())
+                    continue;
+                syncRemote(other);
+            }
+            lastRemoteSync_ = now;
         }
 
-        pruneStale(game);
+        if (now - lastStalePrune_ >= std::chrono::milliseconds(250))
+        {
+            pruneStale(game);
+            lastStalePrune_ = now;
+        }
     }
 
     // ========================================================================
@@ -281,6 +292,8 @@ private:
     bool signalsConnected_ = false;
     bool suppressSignals_ = false;
     std::string lastLocalName_;
+    std::chrono::steady_clock::time_point lastRemoteSync_{};
+    std::chrono::steady_clock::time_point lastStalePrune_{};
 
     // ---- Bloques ----
     static constexpr int kBlockRadiusXZ = 4;
@@ -288,7 +301,9 @@ private:
     static constexpr unsigned long long kBlockScanMs = 200;
     std::unordered_map<BlockPos, entt::entity, BlockPosHash> blockToEntity_;
     unsigned long long lastBlockScanMs_ = 0;
-    bool blocksEnabled_ = true;
+    // Block polling currently has no consumers. Keep the API opt-in so a
+    // module can enable it when it actually needs a nearby block registry.
+    bool blocksEnabled_ = false;
     std::mutex placedQueueMutex_;
     std::vector<std::pair<BlockPos, int>> placedQueue_;
 
@@ -381,6 +396,10 @@ private:
     {
         uintptr_t addr = local.address();
         const entt::entity actorEntity = getOrCreateActor(local);
+        // Keep ECS health sampling on the cached field. Calling Actor::health()
+        // dispatches into the game's attribute hash map; IDA mapped the recent
+        // game AV to that lookup while syncLocal runs from Present.
+        const int currentHealth = static_cast<int>(local.cachedHealth());
 
         if (local_ == entt::null || !registry.valid(local_) ||
             local_ != actorEntity)
@@ -394,7 +413,7 @@ private:
             local_ = actorEntity;
             registry.emplace_or_replace<IsLocal>(local_);
             registry.emplace_or_replace<PlayerName>(local_, PlayerName{local.name()});
-            registry.emplace_or_replace<Health>(local_, Health{local.health()});
+            registry.emplace_or_replace<Health>(local_, Health{currentHealth});
             (void)registry.get_or_emplace<Transform>(local_);
             (void)registry.get_or_emplace<ScreenPos>(local_);
             registry.emplace_or_replace<IsHurt>(local_, IsHurt{0});
@@ -416,9 +435,9 @@ private:
         t.velocity = local.velocity();
 
         if (auto* h = registry.try_get<Health>(local_))
-            h->current = local.health();
+            h->current = currentHealth;
         else
-            registry.emplace<Health>(local_, Health{local.health()});
+            registry.emplace<Health>(local_, Health{currentHealth});
 
         if (auto* n = registry.try_get<PlayerName>(local_))
         {
@@ -445,7 +464,12 @@ private:
         if (addr == 0)
             return;
 
-        bool isFriend = friends::isFriend(actor.name());
+        // Remote health attributes are not replicated in this game build, and
+        // querying their native attribute maps can dereference stale buckets.
+        const int currentHealth = static_cast<int>(actor.cachedHealth());
+
+        const std::string actorName = actor.name();
+        bool isFriend = friends::isFriend(actorName);
 
         auto e = getOrCreateActor(actor);
 
@@ -458,14 +482,14 @@ private:
         t.onGround = actor.onGround();
 
         if (auto* h = registry.try_get<Health>(e))
-            h->current = actor.health();
+            h->current = currentHealth;
         else
-            registry.emplace<Health>(e, Health{actor.health()});
+            registry.emplace<Health>(e, Health{currentHealth});
 
         if (auto* n = registry.try_get<PlayerName>(e))
-            n->value = actor.name();
+            n->value = actorName;
         else
-            registry.emplace<PlayerName>(e, PlayerName{actor.name()});
+            registry.emplace<PlayerName>(e, PlayerName{actorName});
 
         if (isFriend)
             registry.emplace_or_replace<IsFriend>(e);
@@ -501,7 +525,7 @@ private:
     {
         (void)game;
         // Eliminar entities cuya direccion ya no es valida
-        std::vector<entt::entity> dead;
+        std::vector<std::pair<uintptr_t, entt::entity>> dead;
         for (auto& [addr, e] : addrToEntity_)
         {
             if (!registry.valid(e))
@@ -515,20 +539,12 @@ private:
                 (identity && identity->runtimeId && runtimeId &&
                  runtimeId != identity->runtimeId))
             {
-                dead.push_back(e);
+                dead.emplace_back(addr, e);
             }
         }
-        for (auto e : dead)
+        for (const auto& [addr, e] : dead)
         {
-            // Buscar la direccion para borrar del map
-            for (auto it = addrToEntity_.begin(); it != addrToEntity_.end(); ++it)
-            {
-                if (it->second == e)
-                {
-                    addrToEntity_.erase(it);
-                    break;
-                }
-            }
+            addrToEntity_.erase(addr);
             registry.destroy(e);
         }
     }

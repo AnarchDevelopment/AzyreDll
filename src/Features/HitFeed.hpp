@@ -2,13 +2,13 @@
 
 #include <cstdint>
 
-// Registro de golpes melee que GameMode::attack efectivamente mando al server.
+// Registro de golpes melee cuyo VInteractPacket se envio al servidor.
 //
 // En esta build el generic.health del jugador remoto NUNCA se refresca (la
 // AttributeInstance conserva el 20 que deja el inicializador), y el evento
 // ActorEvent(HURT) no llega por la ruta que el SDK puede observar. Por eso la
-// unica fuente real de dano es el propio ataque local: GameMode::attack anota
-// aca el dano del arma en mano y los HUDs lo consumen por frame.
+// unica fuente local de dano disponible es un paquete de ataque enviado con
+// exito: KillAura y AutoClicker anotan aqui el dano del arma y los HUDs lo leen.
 //
 // Vive fuera de los modulos para que cualquier estimador (TargetHUD, Damage
 // Indicators, etc.) comparta el mismo registro sin acoplarse a KillAura.
