@@ -11,7 +11,7 @@ class ScriptCommand : public Command
 {
 public:
     ScriptCommand()
-        : Command("script", "script reload/remove/list [name]", "manage Lua scripts")
+        : Command("script", "script <reload|remove|list> [name]", "manage Lua scripts")
     {
     }
 
@@ -28,20 +28,21 @@ public:
         if (sub == "reload")
         {
             scripts::reload();
-            commands::reply(commands::tag() + "§f all scripts reloaded!");
+            commands::reply(commands::tag() + "§fScripts reloaded.");
         }
         else if (sub == "list")
         {
             std::vector<scripts::ScriptInfo> all = scripts::list();
             if (all.empty())
             {
-                commands::reply(commands::tag() + "§c no scripts loaded!");
+                commands::reply(commands::tag() + "§7No scripts are loaded.");
                 return;
             }
-            commands::reply(commands::tag() + "§f list of the scripts:");
+            commands::reply(commands::tag() + "§fLoaded scripts:");
             for (const auto& s : all)
             {
-                commands::reply("§b " + s.name + (s.errored ? " §c(error)" : ""));
+                commands::replyUnprefixed("§b" + s.name +
+                    (s.errored ? " §c- error" : " §a- ready"));
             }
         }
         else if (sub == "remove")
@@ -53,10 +54,10 @@ public:
             }
             if (!scripts::remove(args[1]))
             {
-                commands::reply(commands::tag() + "§c script §b" + args[1] + "§c not found!");
+                commands::reply(commands::tag() + "§cScript §f" + args[1] + "§c wasn't found.");
                 return;
             }
-            commands::reply(commands::tag() + "§f script §b" + args[1] + " §fremoved succesfully!");
+            commands::reply(commands::tag() + "§fRemoved script §b" + args[1] + "§f.");
         }
         else
         {
@@ -67,7 +68,7 @@ public:
 private:
     void usageError()
     {
-        commands::reply(commands::tag() + "§c usage: §f" + commands::prefix() + usage());
+        commands::reply(commands::tag() + "§cUsage: §f" + commands::prefix() + usage());
     }
 };
 

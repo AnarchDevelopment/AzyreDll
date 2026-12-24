@@ -10,13 +10,13 @@ class HelpCommand : public Command
 {
 public:
     HelpCommand()
-        : Command("help", "help", "shows the available commands")
+        : Command("help", "help", "show available commands")
     {
     }
 
     void execute(const std::vector<std::string>&) override
     {
-        commands::reply(commands::tag() + "§f available commands:");
+        commands::reply(commands::tag() + "§fAvailable commands:");
 
         std::vector<const Command*> sorted;
         for (auto& c : commands::registry())
@@ -26,8 +26,8 @@ public:
 
         for (const Command* c : sorted)
         {
-            commands::reply("§b " + commands::prefix() + c->name() + " §7- §f" +
-                            c->description());
+            commands::replyUnprefixed("§b" + commands::prefix() + c->name() + " §8- §f" +
+                                      c->description());
         }
     }
 };

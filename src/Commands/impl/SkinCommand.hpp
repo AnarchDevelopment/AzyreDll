@@ -11,7 +11,7 @@ class SkinCommand final : public Command
 {
 public:
     SkinCommand()
-        : Command("skin", "skin steal <playername|all>",
+        : Command("skin", "skin steal <player|all>",
                   "save a loaded player's skin as a PNG")
     {
     }
@@ -27,16 +27,16 @@ public:
         auto* stealer = dynamic_cast<SkinStealer*>(ModuleManager::get().find("SkinStealer"));
         if (!stealer)
         {
-            commands::reply(commands::tag() + "§c SkinStealer is unavailable!");
+            commands::reply(commands::tag() + "§cSkinStealer isn't available right now.");
             return;
         }
 
         if (commands::toLower(args[1]) == "all")
         {
             const auto [saved, failed] = stealer->saveAll();
-            commands::reply(commands::tag() + "§f saved §b" + std::to_string(saved) +
-                            "§f skin(s); failed §c" + std::to_string(failed) +
-                            "§f. Files are in §bAzyre\\Skins§f.");
+            commands::reply(commands::tag() + "§fSaved §b" + std::to_string(saved) +
+                            "§f skin(s); §c" + std::to_string(failed) +
+                            "§f failed. Files are in §bAzyre\\Skins§f.");
             return;
         }
 
@@ -51,20 +51,20 @@ public:
         std::string savedPath;
         const int result = stealer->savePlayer(playerName, savedPath);
         if (result > 0)
-            commands::reply(commands::tag() + "§f saved §b" + playerName +
-                            "§f skin to §bAzyre\\Skins§f.");
+            commands::reply(commands::tag() + "§fSaved §b" + playerName +
+                            "§f's skin to §bAzyre\\Skins§f.");
         else if (result == 0)
-            commands::reply(commands::tag() + "§c player §b" + playerName +
-                            "§c is not loaded in this world!");
+            commands::reply(commands::tag() + "§cCouldn't find §f" + playerName +
+                            "§c in the current world.");
         else
-            commands::reply(commands::tag() + "§c could not read or save §b" +
-                            playerName + "§c's skin!");
+            commands::reply(commands::tag() + "§cCouldn't read or save §f" +
+                            playerName + "§c's skin.");
     }
 
 private:
     void usageError()
     {
-        commands::reply(commands::tag() + "§c usage: §f" + commands::prefix() + usage());
+        commands::reply(commands::tag() + "§cUsage: §f" + commands::prefix() + usage());
     }
 };
 

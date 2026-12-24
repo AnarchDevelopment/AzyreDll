@@ -117,12 +117,21 @@ void setPrefix(char c)
 
 void reply(const std::string& text)
 {
+    const std::string commandTag = tag();
+    if (text.compare(0, commandTag.size(), commandTag) == 0)
+        chathook::display(text);
+    else
+        chathook::display(commandTag + text);
+}
+
+void replyUnprefixed(const std::string& text)
+{
     chathook::display(text);
 }
 
 std::string tag()
 {
-    return "§7[§bazyre§7]";
+    return "§l§bAzyre §f» §r";
 }
 
 std::string toLower(std::string s)
@@ -161,17 +170,19 @@ void handle(const std::string& msg)
         catch (const std::exception& e)
         {
             MC_LOG_ERROR("[Commands] Exception in %s: %s", c->name().c_str(), e.what());
-            reply(tag() + "§c command error!");
+            reply(tag() + "§cCommand failed. Check the log for details.");
         }
         catch (...)
         {
             MC_LOG_ERROR("[Commands] Unknown exception in %s", c->name().c_str());
-            reply(tag() + "§c command error!");
+            reply(tag() + "§cCommand failed. Check the log for details.");
         }
         return;
     }
 
     MC_LOG("[Commands] No native handler for: %s", tokens[0].c_str());
+    reply(tag() + "§cUnknown command §f" + prefix() + tokens[0] + "§c. Try §f" +
+          prefix() + "help§c to see the command list.");
 }
 
 } // namespace mc::commands

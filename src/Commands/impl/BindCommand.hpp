@@ -12,7 +12,7 @@ class BindCommand : public Command
 {
 public:
     BindCommand()
-        : Command("bind", "bind [module] [key]", "binds a key to a module")
+        : Command("bind", "bind <module> <key>", "assign or clear a module keybind")
     {
     }
 
@@ -20,14 +20,14 @@ public:
     {
         if (args.size() < 2)
         {
-            commands::reply(commands::tag() + "§c usage: §f" + commands::prefix() + usage());
+            commands::reply(commands::tag() + "§cUsage: §f" + commands::prefix() + usage());
             return;
         }
 
         Module* m = commands::findModule(args[0]);
         if (!m)
         {
-            commands::reply(commands::tag() + "§c module §b" + args[0] + "§c not found!");
+            commands::reply(commands::tag() + "§cNo module named §f" + args[0] + "§c was found.");
             return;
         }
 
@@ -37,22 +37,21 @@ public:
         {
             m->setKeybind(0);
             config::saveModule(m->name());
-            commands::reply(commands::tag() + "§f the key assigned to §b" + m->name() +
-                            " §fwas removed.");
+            commands::reply(commands::tag() + "§fCleared the keybind for §b" + m->name() + "§f.");
             return;
         }
 
         int key = input::keyCodeFromName(args[1]);
         if (key <= 0)
         {
-            commands::reply(commands::tag() + "§c invalid key §b" + args[1] + "§c!");
+            commands::reply(commands::tag() + "§cUnknown key §f" + args[1] + "§c. Use a valid key name.");
             return;
         }
 
         m->setKeybind(key);
         config::saveModule(m->name());
-        commands::reply(commands::tag() + "§f bind §b" + m->name() + "§f with§b " +
-                        input::keyName(key) + " §fkeybind");
+        commands::reply(commands::tag() + "§b" + m->name() + "§f is now bound to §b" +
+                        input::keyName(key) + "§f.");
     }
 };
 

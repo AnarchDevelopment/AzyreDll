@@ -10,7 +10,7 @@ class FriendCommand : public Command
 {
 public:
     FriendCommand()
-        : Command("friend", "friend add/list/remove [player]", "manages your friends")
+        : Command("friend", "friend <add|list|remove> [player]", "manage your friends list")
     {
     }
 
@@ -42,12 +42,12 @@ public:
             }
             if (friends::isFriend(player))
             {
-                commands::reply(commands::tag() + "§c " + player + " is already your friend!");
+                commands::reply(commands::tag() + "§b" + player + "§c is already on your friends list.");
                 return;
             }
             friends::toggle(player);
             config::saveAll();
-            commands::reply(commands::tag() + "§f friend §b" + player + " §fadded");
+            commands::reply(commands::tag() + "§b" + player + "§f was added to your friends list.");
         }
         else if (sub == "remove" || sub == "rem" || sub == "del")
         {
@@ -58,24 +58,24 @@ public:
             }
             if (!friends::isFriend(player))
             {
-                commands::reply(commands::tag() + "§c " + player + " is not your friend!");
+                commands::reply(commands::tag() + "§b" + player + "§c isn't on your friends list.");
                 return;
             }
             friends::toggle(player);
             config::saveAll();
-            commands::reply(commands::tag() + "§f friend §b" + player + " §fremoved");
+            commands::reply(commands::tag() + "§b" + player + "§f was removed from your friends list.");
         }
         else if (sub == "list")
         {
             auto& fl = friends::list();
             if (fl.empty())
             {
-                commands::reply(commands::tag() + "§c your friends list is empty!");
+                commands::reply(commands::tag() + "§7Your friends list is empty.");
                 return;
             }
-            commands::reply(commands::tag() + "§f your friends:");
+            commands::reply(commands::tag() + "§fFriends:");
             for (const auto& n : fl)
-                commands::reply("§b " + n);
+                commands::replyUnprefixed("§b* " + n);
         }
         else
         {
@@ -86,7 +86,7 @@ public:
 private:
     void usageError()
     {
-        commands::reply(commands::tag() + "§c usage: §f" + commands::prefix() + usage());
+        commands::reply(commands::tag() + "§cUsage: §f" + commands::prefix() + usage());
     }
 };
 

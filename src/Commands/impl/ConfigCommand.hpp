@@ -10,7 +10,7 @@ class ConfigCommand : public Command
 {
 public:
     ConfigCommand()
-        : Command("config", "config save/load/delete [name]", "manage config presets")
+        : Command("config", "config <save|load|delete> <name>", "save, load, or delete a config preset")
     {
     }
 
@@ -18,7 +18,7 @@ public:
     {
         if (args.size() < 2)
         {
-            commands::reply(commands::tag() + "§c usage: §f" + commands::prefix() + usage());
+            commands::reply(commands::tag() + "§cUsage: §f" + commands::prefix() + usage());
             return;
         }
 
@@ -30,28 +30,28 @@ public:
         if (sub == "save")
         {
             ok = config::savePreset(name);
-            action = "§a saved";
+            action = "saved";
         }
         else if (sub == "load")
         {
             ok = config::loadPreset(name);
-            action = "§a loaded";
+            action = "loaded";
         }
         else if (sub == "delete" || sub == "del" || sub == "remove")
         {
             ok = config::deletePreset(name);
-            action = "§a removed";
+            action = "deleted";
         }
         else
         {
-            commands::reply(commands::tag() + "§c usage: §f" + commands::prefix() + usage());
+            commands::reply(commands::tag() + "§cUnknown action. Usage: §f" + commands::prefix() + usage());
             return;
         }
 
         if (ok)
-            commands::reply(commands::tag() + "§f config §d" + name + action + " §fsuccessfully!");
+            commands::reply(commands::tag() + "§fConfig §b" + name + "§f " + action + " successfully.");
         else
-            commands::reply(commands::tag() + "§c config §d" + name + "§c operation failed!");
+            commands::reply(commands::tag() + "§cCouldn't update config §f" + name + "§c. Check that it exists and try again.");
     }
 };
 

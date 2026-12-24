@@ -11,7 +11,7 @@ class BindsCommand : public Command
 {
 public:
     BindsCommand()
-        : Command("binds", "binds", "lists all the binded modules")
+        : Command("binds", "binds", "show all module keybinds")
     {
     }
 
@@ -25,14 +25,14 @@ public:
                 continue;
             if (!any)
             {
-                commands::reply(commands::tag() + "§f showing list of the binded modules:");
+                commands::reply(commands::tag() + "§fModule keybinds:");
                 any = true;
             }
-            commands::reply("§b " + m->name() + " §7- §f" + input::keyName(k));
+            commands::replyUnprefixed("§b" + m->name() + " §8-> §f" + input::keyName(k));
         }
 
         if (!any)
-            commands::reply(commands::tag() + "§c no modules binded!");
+            commands::reply(commands::tag() + "§7No module keybinds are set yet.");
     }
 };
 

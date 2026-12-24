@@ -24,6 +24,7 @@ void setPrefix(char c);
 // ---- helpers para las implementaciones ----
 
 void reply(const std::string& text);
+void replyUnprefixed(const std::string& text);
 std::string tag();
 std::string toLower(std::string s);
 Module* findModule(const std::string& name);

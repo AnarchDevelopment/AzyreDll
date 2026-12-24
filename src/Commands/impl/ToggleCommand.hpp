@@ -10,7 +10,7 @@ class ToggleCommand : public Command
 {
 public:
     ToggleCommand()
-        : Command("toggle", "toggle [module]", "toggles a module")
+        : Command("toggle", "toggle <module>", "enable or disable a module")
     {
         addAlias("t");
     }
@@ -19,19 +19,20 @@ public:
     {
         if (args.empty())
         {
-            commands::reply(commands::tag() + "§c usage: §f" + commands::prefix() + usage());
+            commands::reply(commands::tag() + "§cUsage: §f" + commands::prefix() + usage());
             return;
         }
 
         Module* m = commands::findModule(args[0]);
         if (!m)
         {
-            commands::reply(commands::tag() + "§c module §b" + args[0] + "§c not found!");
+            commands::reply(commands::tag() + "§cNo module named §f" + args[0] + "§c was found.");
             return;
         }
 
         m->toggle();
-        commands::reply(commands::tag() + " §ftoggled §b" + m->name());
+        commands::reply(commands::tag() + "§b" + m->name() +
+            (m->enabled() ? " §fenabled." : " §fdisabled."));
     }
 };
 
