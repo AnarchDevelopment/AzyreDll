@@ -12,26 +12,12 @@ public:
     void onEnable() override;
     void onTick() override;
     void onDisable() override;
+    void onShutdown() override;
     void drawSettings() override;
 
-    std::string suffix() const override
-    {
-        char buf[16];
-        snprintf(buf, sizeof(buf), "%.2fm", reach_);
-        return buf;
-    }
-
-    nlohmann::json saveSettings() const override
-    {
-        return nlohmann::json{
-            {"reach", reach_},
-        };
-    }
-
-    void loadSettings(const nlohmann::json& j) override
-    {
-        reach_ = j.value("reach", reach_);
-    }
+    std::string suffix() const override;
+    nlohmann::json saveSettings() const override;
+    void loadSettings(const nlohmann::json& j) override;
 
 private:
     float reach_ = 6.0f;

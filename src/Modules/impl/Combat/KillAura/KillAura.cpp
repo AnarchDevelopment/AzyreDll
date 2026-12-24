@@ -1,8 +1,8 @@
 #include "KillAura.hpp"
 
 #include "Features/Friends.hpp"
+#include "Features/HitFeed.hpp"
 #include "Features/Raycast.hpp"
-#include "Features/ReachOverride.hpp"
 #include "Features/Rotation.hpp"
 #include "Features/RotationHelper.hpp"
 #include "Framework/Log.hpp"
@@ -15,6 +15,7 @@
 #include "SDK/Engine/Memory/Offsets.hpp"
 #include "Features/Smoothing.hpp"
 #include "Framework/Memory.hpp"
+#include "SDK/Network/Packets/InteractPacket.hpp"
 
 #include <imgui.h>
 #include <windows.h>
@@ -111,6 +112,39 @@ void writeSigmaRingQuad(ImDrawList* draw, const ImVec2 points[4],
 
 } // namespace
 
+// Keep a stale actor or transient renderer fault from making ModuleManager
+// permanently disable KillAura. These leaf wrappers intentionally contain no
+// C++ objects with destructors, so MSVC can safely establish the SEH boundary.
+bool guardedKillAuraFrame(KillAura* module, float dt)
+{
+    if (!module)
+        return false;
+    __try
+    {
+        module->updateFrame(dt);
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+}
+
+bool guardedKillAuraRender(KillAura* module)
+{
+    if (!module)
+        return false;
+    __try
+    {
+        module->updateRender();
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+}
+
 KillAura::KillAura()
     : Module("KillAura", "Automatically attacks nearby players with silent rotations",
              Category::Combat, 0)
@@ -137,10 +171,17 @@ bool KillAura::selectTarget(const Actor& local, Actor& target,
 
     for (const Actor& candidate : Game::get().remotePlayersSnapshot())
     {
-        const float candidateHealth = candidate.currentHealth();
-        if (!candidate.valid() || candidate.address() == local.address() ||
-            candidateHealth == 0.0f ||
-            (candidateHealth < 0.0f && candidate.maxHealth() <= 0.0f))
+        // Validate the snapshot entry before reading any actor fields. Remote
+        // actors can disappear between scanner refreshes, so their addresses
+        // are not guaranteed to stay live for the whole frame.
+        if (!candidate.valid() || candidate.address() == local.address())
+            continue;
+
+        // This game build does not replicate remote health. currentHealth() is
+        // commonly unknown (and maxHealth() can also be unavailable), so using
+        // either as an eligibility gate silently discards every server target.
+        const uint64_t runtimeId = candidate.runtimeId();
+        if (runtimeId == 0 || runtimeId == UINT64_MAX)
             continue;
 
         const std::string name = candidate.name();
@@ -156,7 +197,8 @@ bool KillAura::selectTarget(const Actor& local, Actor& target,
             continue;
 
         const AimAngles angles = calcAngles(eye, point);
-        if (std::fabs(angleDiff(viewYaw, angles.yaw)) > fov_ * 0.5f ||
+        if (!std::isfinite(angles.yaw) || !std::isfinite(angles.pitch) ||
+            std::fabs(angleDiff(viewYaw, angles.yaw)) > fov_ * 0.5f ||
             std::fabs(angles.pitch - viewPitch) > fov_ * 0.5f)
             continue;
 
@@ -217,11 +259,28 @@ void KillAura::onEnable()
     lastTargetAttacks_.clear();
     rotationTarget_ = 0;
     rotationPending_ = false;
+    retryAfter_ = {};
     nextAttackDelayMs_ = 1000.0f / clampf(cps_, 1.0f, 30.0f);
-    reach_override::update(reach_override::Owner::KillAura, range_);
 }
 
-void KillAura::onFrame(float /*dt*/)
+void KillAura::onFrame(float dt)
+{
+    const auto now = std::chrono::steady_clock::now();
+    if (retryAfter_.time_since_epoch().count() != 0 && now < retryAfter_)
+        return;
+
+    try
+    {
+        if (guardedKillAuraFrame(this, dt))
+            return;
+    }
+    catch (...)
+    {
+    }
+    recoverFromTransientFault();
+}
+
+void KillAura::updateFrame(float /*dt*/)
 {
     // Solo el menu del SDK y el chat vanilla deben parar el aura. El antiguo
     // gate de ImGui::WantCaptureMouse tambien disparaba cuando ImGui tomaba
@@ -236,11 +295,13 @@ void KillAura::onFrame(float /*dt*/)
     }
 
     LocalPlayer local = Game::get().localPlayer();
-    const float speed = horizontalSpeed(local);
-    const float requestedRange = dynamicRange_ && speed < 0.05f
-        ? dynamicRangeValue_
-        : range_;
-    reach_override::update(reach_override::Owner::KillAura, requestedRange);
+    if (!local.valid() || !local.isLocal())
+    {
+        targetAddress_ = 0;
+        clearTarget();
+        return;
+    }
+
     const uintptr_t dimension = Game::get().levelAddr();
     if (dimension && !lastDimension_)
         lastDimension_ = dimension;
@@ -279,16 +340,15 @@ void KillAura::onFrame(float /*dt*/)
             rot::request(pitch, yaw, kRotationLifetimeMs, rot::PrioCombat,
                          headYaw_ ? 90.0f : 0.0f);
 
-        // Un objetivo nuevo deja al server mirando donde estaba el anterior.
-        // Se arma un ack: el aura espera a que salga un MovePlayerPacket con
-        // la rotacion nueva (rot::markApplied) antes de mandar el
-        // InteractPacket, que es lo que el server valida contra la mirada.
+        // Un cambio de objetivo invalida cualquier ack de una rotacion
+        // anterior. El ack nuevo se arma justo antes de cada ataque, no solo
+        // al adquirir objetivo: un jugador en movimiento cambia yaw/pitch
+        // entre golpes y el servidor valida cada InteractPacket contra el
+        // ultimo MovePlayerPacket recibido.
         if (rotationTarget_ != target.address())
         {
             rotationTarget_ = target.address();
-            rotationAckBase_ = rot::appliedCount();
-            rotationPending_ = true;
-            rotationRequestAt_ = now;
+            rotationPending_ = false;
         }
     }
 
@@ -299,46 +359,77 @@ void KillAura::onFrame(float /*dt*/)
         now - lastAttack_ < std::chrono::duration<float, std::milli>(delayMs))
         return;
 
-    // Flick rotates the next outgoing movement packet only when an attack is
-    // ready; Normal keeps refreshing the silent rotation while a target exists.
-    if (rotateMode_ == 2)
-        rot::request(pitch, yaw, kFlickRotationLifetimeMs, rot::PrioCombat,
-                     headYaw_ ? 90.0f : 0.0f);
-
-    if (rotationPending_)
+    // Cada golpe espera un MPP que lleve la orientacion de este objetivo.
+    // Normal ya renueva la request arriba; Flick la solicita ahora, al ritmo
+    // del ataque. El snapshot se toma ANTES de la request de Flick para que
+    // el siguiente paquete saliente sea el que confirme esta rotacion.
+    if (rotateMode_ != 0 && !rotationPending_)
     {
-        if (rot::appliedCount() > rotationAckBase_)
-        {
-            rotationPending_ = false;
-        }
-        else if (now - rotationRequestAt_ <
-                 std::chrono::milliseconds(kRotationAckTimeoutMs))
-        {
-            // El server aun no vio la mirada nueva: se retiene el ataque.
-            return;
-        }
-        else
-        {
-            // Plazo cumplido sin paquete de movimiento (quieto o stream
-            // cerrado): se ataca igual.
-            rotationPending_ = false;
-            if (debug_)
-                MC_LOG("[KillAura] rotation ack timeout, attacking anyway");
-        }
+        rotationAckBase_ = rot::appliedCount();
+        rotationRequestAt_ = now;
+        rotationPending_ = true;
+        if (rotateMode_ == 2)
+            rot::request(pitch, yaw, kFlickRotationLifetimeMs, rot::PrioCombat,
+                         headYaw_ ? 90.0f : 0.0f);
     }
 
-    if (swing_ &&
+    if (rotationPending_ && rot::appliedCount() > rotationAckBase_)
+        rotationPending_ = false;
+    else if (rotationPending_ && now - rotationRequestAt_ <
+             std::chrono::milliseconds(kRotationAckTimeoutMs))
+    {
+        // El server aun no vio la mirada nueva: se retiene este golpe.
+        return;
+    }
+    else if (rotationPending_)
+    {
+        // Sin paquete de movimiento (jugador quieto o stream detenido), el
+        // timeout conserva el fallback y no deja el aura bloqueada.
+        rotationPending_ = false;
+        if (debug_)
+            MC_LOG("[KillAura] rotation ack timeout, attacking anyway");
+    }
+
+    if (!local.valid() || !target.valid() ||
+        target.runtimeId() == 0 || target.runtimeId() == UINT64_MAX)
+    {
+        targetAddress_ = 0;
+        clearTarget();
+        return;
+    }
+
+    // Use the same lightweight route as AutoClicker: send the confirmed
+    // VInteractPacket directly. GameMode::attack also calls the native local
+    // prediction routine and queries remote health before/after it; those
+    // remote attributes are stale in this build and the native prediction is
+    // unnecessary for server-authoritative damage.
+    const bool sent = packets::InteractPacket::sendAttack(target);
+    if (sent && swing_ &&
         (!swingDelay_ || lastSwing_.time_since_epoch().count() == 0 ||
          now - lastSwing_ >= std::chrono::duration<float>(swingDelaySeconds_)))
     {
-        (void)local.swing();
+        (void)local.swingAtCadence();
         lastSwing_ = now;
     }
-
-    const bool sent = Game::get().gameMode().attack(local, target);
-    // One schedule controls both successful and failed sends. There is no
-    // hidden retry floor: the configured APS is the attempt cadence.
-    lastAttack_ = now;
+    if (sent)
+    {
+        const ItemInstance held = local.heldItem();
+        const float damage = held.valid() ? held.attackDamage() : 1.0f;
+        hitfeed::recordHit(target.address(), std::isfinite(damage) && damage > 0.0f
+            ? damage : 1.0f);
+    }
+    // Keep the configured cadence after a successful send. If the actor
+    // despawned or the sender was temporarily unavailable, retry promptly so
+    // one failed packet does not suppress the next real attack for a full APS
+    // interval.
+    const float retryMs = sent ? delayMs : std::min(delayMs, 50.0f);
+    const auto configuredDelay = std::chrono::duration_cast<
+        std::chrono::steady_clock::duration>(
+            std::chrono::duration<float, std::milli>(delayMs));
+    const auto retryDelay = std::chrono::duration_cast<
+        std::chrono::steady_clock::duration>(
+            std::chrono::duration<float, std::milli>(retryMs));
+    lastAttack_ = now - (configuredDelay - retryDelay);
     if (debug_)
     {
         static auto lastLog = std::chrono::steady_clock::time_point{};
@@ -372,13 +463,29 @@ void KillAura::onFrame(float /*dt*/)
 
 void KillAura::onRender()
 {
+    const auto now = std::chrono::steady_clock::now();
+    if (retryAfter_.time_since_epoch().count() != 0 && now < retryAfter_)
+        return;
+
+    try
+    {
+        if (guardedKillAuraRender(this))
+            return;
+    }
+    catch (...)
+    {
+    }
+    recoverFromTransientFault();
+}
+
+void KillAura::updateRender()
+{
     if (!targetRing_ || targetAddress_ == 0 || !Game::get().localFound())
         return;
 
     Actor target(targetAddress_);
-    const float targetHealth = target.currentHealth();
-    if (!target.valid() || targetHealth == 0.0f ||
-        (targetHealth < 0.0f && target.maxHealth() <= 0.0f))
+    if (!target.valid() || target.runtimeId() == 0 ||
+        target.runtimeId() == UINT64_MAX)
         return;
 
     ImGuiIO& io = ImGui::GetIO();
@@ -388,6 +495,8 @@ void KillAura::onRender()
         return;
 
     LocalPlayer local = Game::get().localPlayer();
+    if (!local.valid() || !local.isLocal() || !Game::get().client().valid())
+        return;
     const CameraView camera = getCameraView(local, Game::get().client());
     const float fov = readGameFov();
 
@@ -454,6 +563,16 @@ void KillAura::onRender()
     }
 }
 
+void KillAura::recoverFromTransientFault()
+{
+    targetAddress_ = 0;
+    rotationTarget_ = 0;
+    rotationPending_ = false;
+    lastAttack_ = std::chrono::steady_clock::now();
+    retryAfter_ = lastAttack_ + std::chrono::milliseconds(250);
+    clearTarget();
+}
+
 void KillAura::onDisable()
 {
     targetAddress_ = 0;
@@ -461,7 +580,7 @@ void KillAura::onDisable()
     lastDimension_ = 0;
     multiTargetCursor_ = 0;
     lastTargetAttacks_.clear();
-    reach_override::clear(reach_override::Owner::KillAura);
+    retryAfter_ = {};
 }
 
 std::string KillAura::suffix() const
@@ -501,14 +620,14 @@ nlohmann::json KillAura::saveSettings() const
 
 void KillAura::loadSettings(const nlohmann::json& j)
 {
-    range_ = clampf(j.value("range", range_), 1.0f, 8.0f);
+    range_ = clampf(j.value("range", range_), 1.0f, 25.0f);
     fov_ = clampf(j.value("fov", fov_), 0.0f, 360.0f);
     cps_ = clampf(j.value("cps", cps_), 1.0f, 30.0f);
     targetMode_ = std::clamp(j.value("targetMode", targetMode_), 0, 2);
     rotateMode_ = std::clamp(j.value("rotateMode", rotateMode_), 0, 2);
     headYaw_ = j.value("headYaw", headYaw_);
     dynamicRange_ = j.value("dynamicRange", dynamicRange_);
-    dynamicRangeValue_ = clampf(j.value("dynamicRangeValue", dynamicRangeValue_), 1.0f, 8.0f);
+    dynamicRangeValue_ = clampf(j.value("dynamicRangeValue", dynamicRangeValue_), 1.0f, 25.0f);
     randomizeAps_ = j.value("randomizeAps", randomizeAps_);
     apsMin_ = clampf(j.value("apsMin", apsMin_), 1.0f, 30.0f);
     apsMax_ = clampf(j.value("apsMax", apsMax_), apsMin_, 30.0f);
@@ -529,12 +648,12 @@ void KillAura::drawSettings()
     static const char* rotateModes[] = {"None", "Normal", "Flick"};
     widgets::CCombo("Mode##ka", &targetMode_, targetModes, 3);
     widgets::CCombo("Rotate Mode##ka", &rotateMode_, rotateModes, 3);
-    widgets::CSlider("Range##ka", &range_, 1.0f, 8.0f, "%.1f");
+    widgets::CSlider("Range##ka", &range_, 1.0f, 25.0f, "%.1f");
     widgets::CSlider("FOV##ka", &fov_, 0.0f, 360.0f, "%.0f");
     widgets::Checkbox("Head Yaw##ka", &headYaw_);
     widgets::Checkbox("Dynamic Range##ka", &dynamicRange_);
     if (dynamicRange_)
-        widgets::CSlider("Dynamic Value##ka", &dynamicRangeValue_, 1.0f, 8.0f, "%.1f");
+        widgets::CSlider("Dynamic Value##ka", &dynamicRangeValue_, 1.0f, 25.0f, "%.1f");
 
     widgets::Checkbox("Randomize APS##ka", &randomizeAps_);
     if (randomizeAps_)

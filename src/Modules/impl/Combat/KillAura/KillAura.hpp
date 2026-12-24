@@ -9,6 +9,10 @@
 namespace mc {
 
 class Actor;
+class KillAura;
+
+bool guardedKillAuraFrame(KillAura* module, float dt);
+bool guardedKillAuraRender(KillAura* module);
 
 class KillAura : public Module
 {
@@ -30,6 +34,12 @@ public:
 private:
     bool selectTarget(const Actor& local, Actor& target, float& yaw, float& pitch);
     void clearTarget();
+    void updateFrame(float dt);
+    void updateRender();
+    void recoverFromTransientFault();
+
+    friend bool guardedKillAuraFrame(KillAura* module, float dt);
+    friend bool guardedKillAuraRender(KillAura* module);
 
     float range_ = 4.0f;
     float fov_ = 180.0f;
@@ -62,6 +72,7 @@ private:
     uint64_t rotationAckBase_ = 0;
     bool rotationPending_ = false;
     std::chrono::steady_clock::time_point rotationRequestAt_{};
+    std::chrono::steady_clock::time_point retryAfter_{};
     std::chrono::steady_clock::time_point lastSwing_{};
     std::unordered_map<uintptr_t, std::chrono::steady_clock::time_point>
         lastTargetAttacks_;
