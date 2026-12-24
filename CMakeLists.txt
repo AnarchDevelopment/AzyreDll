@@ -213,7 +213,8 @@ endif()
 #   - Clang/l: el d3dcompiler del SDK suele llamarse d3dcompiler_47 y
 #              windowsapp.lib no existe → hay que encontrar la lib o dejarla
 #              fuera si el SDK no la provee.
-set(AZYRE_SYSTEM_LIBS d3d11 dxgi user32 shell32 ole32 winmm ws2_32 winhttp)
+set(AZYRE_SYSTEM_LIBS d3d11 dxgi user32 shell32 ole32 winmm ws2_32 winhttp
+    mfplat mfreadwrite mfuuid mmdevapi)
 if(MSVC)
     list(APPEND AZYRE_SYSTEM_LIBS d3dcompiler windowsapp d2d1)
 else()

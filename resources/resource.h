@@ -52,3 +52,8 @@
 
 // Cabeza de Steve (PlayerList / TAB HUD).
 #define IDR_STEVE_HEAD 146
+#define IDR_POP_ON 147
+#define IDR_POP_OFF 148
+#define IDR_STARTUP 149
+#define IDR_STARTUP_IMAGE 150
+#define IDR_CAPE 151
