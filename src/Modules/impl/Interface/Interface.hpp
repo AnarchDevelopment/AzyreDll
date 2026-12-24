@@ -6,7 +6,8 @@ namespace mc {
 // Selector global de estilo de GUI. El dispatch ocurre en menu::render().
 namespace gui {
 
-// 0 = Azyre, 1 = reserved legacy Solstice, 2 = Rise, 3 = Glass, 4 = Packet.
+// 0 = Azyre, 1 = reserved legacy Solstice, 2 = Rise, 3 = Glass, 4 = Packet,
+// 5 = Liquid Glass.
 int style();
 void setStyle(int s);
 
@@ -42,6 +43,15 @@ bool slotEasing();
 void setSlotEasing(bool enabled);
 bool installSlotEasingHook();
 void uninstallSlotEasingHook();
+
+bool smoothScrolling();
+void setSmoothScrolling(bool enabled);
+
+bool customInterface();
+void setCustomInterface(bool enabled);
+
+bool nativeTextShadow();
+void setNativeTextShadow(bool enabled);
 
 } // namespace gui
 

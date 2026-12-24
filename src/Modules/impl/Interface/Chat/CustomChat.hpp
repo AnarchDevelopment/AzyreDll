@@ -7,13 +7,13 @@
 #include <cstdint>
 #include <deque>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace mc {
 
-// Overlay de chat de Bedrock. KeyGate bloquea T solo con LocalPlayer y captura
-// el teclado al escribir; el mouse y la rueda siguen siendo propiedad del juego.
+// Keyboard-driven custom chat overlay with live blur, soft black glow,
+// smooth animations and full Minecraft color code support.
+// Mouse, cursor and wheel always remain owned by the game.
 class CustomChat : public Module
 {
 public:
@@ -24,6 +24,7 @@ public:
     void onFrame(float dt) override;
     void onRender() override;
     void drawSettings() override;
+
     nlohmann::json saveSettings() const override;
     void loadSettings(const nlohmann::json& j) override;
 
@@ -40,77 +41,86 @@ private:
     struct Entry
     {
         std::string source;
-        std::string plain;
+        std::string normalized;
         std::vector<Run> runs;
         std::vector<std::vector<Run>> lines;
-        bool self = false;
         int repeat = 1;
-        double lastSeen = 0.0;
-        float wrapWidth = -1.0f;
-        float wrapSize = -1.0f;
-        int wrapRepeat = 0;
+        double time = 0.0;
+        float appear = 0.0f;
+        float layoutWidth = -1.0f;
+        float layoutFontSize = -1.0f;
+        int layoutRepeat = 0;
     };
 
-    struct Echo
+    struct DisplayLine
     {
-        std::string text;
+        const std::vector<Run>* runs = nullptr;
+        float alpha = 1.0f;
+        float slideX = 0.0f;
+    };
+
+    struct RecentKey
+    {
+        std::string key;
         double time = 0.0;
     };
 
-    void openPanel(bool command);
+    void openPanel();
     void closePanel();
     void sendCurrent();
-    void drainChat();
-    void drainList(uintptr_t helper, uintptr_t offset);
-    void addMessage(const std::string& source, const std::string& text, bool self);
-    bool consumeEcho(const std::string& text);
-    void rebuildLines(Entry& entry, float width);
-    void drawRuns(ImDrawList* list, ImVec2 pos, const std::vector<Run>& runs,
-                  float alpha, bool shadow);
-    void renderHistory(bool panelOpen, float alpha);
-    void renderPanel(float alpha);
-    void renderHud(float alpha);
-    std::string localName();
 
+    void drainChat();
+    void drainList(uintptr_t helper, uintptr_t offset, bool fromHudList);
+    void addMessage(const std::string& source, const std::string& text);
+    bool seenRecently(const std::string& key, double now) const;
+
+    void layoutEntry(Entry& entry, float width);
+    void drawRuns(ImDrawList* draw, ImVec2 pos, const std::vector<Run>& runs, float alpha);
+    void drawPanel(float openProgress, bool interactive);
+    void drawHud();
+    void handleHistoryKeys(float contentWidth, float contentHeight);
+
+    static int inputCallbackStub(ImGuiInputTextCallbackData* data);
+    int handleInputCallback(ImGuiInputTextCallbackData* data);
+
+    // ---- state ----
     bool open_ = false;
-    bool command_ = false;
     bool focusPending_ = false;
     bool pickKey_ = false;
-    bool lastAtBottom_ = true;
-    bool scrollDirty_ = true;
     bool tWasDown_ = false;
-    bool closingPanel_ = false;
-    float anim_ = 0.0f;
-    float openAnimTime_ = 0.0f;
-    float closeAnimTime_ = 0.0f;
-    float closeStartScale_ = 1.0f;
-    float panelScale_ = 0.0f;
-    float panelHeight_ = 0.0f;
-    float renderScale_ = 1.0f;
-    float scrollY_ = 0.0f;
-    float scrollDrawY_ = 0.0f;
-    float scrollMax_ = 0.0f;
+    bool openKeyWasDown_ = false;
+
+    // ---- animations ----
+    float openAnim_ = 0.0f;
+    float scrollTarget_ = 0.0f;
+    float scrollDisplay_ = 0.0f;
+    float hudHeightAnim_ = 0.0f;
+    float hudBgAlpha_ = 0.0f;
+
+    // ---- input ----
     char input_[256]{};
-    int sentCursor_ = -1;
-    int dbgFrames_ = 0;
-    double lastMessageAt_ = 0.0;
-
-    std::deque<Entry> history_;
-    std::vector<Echo> echoes_;
-    std::vector<std::string> frameSeen_;
     std::deque<std::string> sentHistory_;
+    int sentCursor_ = -1;
+    std::string sentDraft_;
 
-    // Layout follows Rise Chat: compact, anchored at the lower left.
+    // ---- messages ----
+    std::deque<Entry> history_;
+    std::deque<RecentKey> recentKeys_;
+    std::vector<std::string> frameSeen_;
+
+    // ---- settings ----
     float fontSize_ = 16.0f;
-    float width_ = 320.0f;
-    float openHeight_ = 130.0f;
-    float closedHeight_ = 130.0f;
+    float width_ = 480.0f;
+    float panelHeight_ = 240.0f;
+    float closedHeight_ = 140.0f;
     int historySize_ = 400;
-    int disappearMs_ = 5000;
+    int disappearMs_ = 5500;
     bool animations_ = true;
     bool background_ = true;
+    bool glow_ = true;
     bool shadow_ = true;
+    bool stackDuplicates_ = true;
     int openKey_ = 'T';
 };
 
-}
+} // namespace mc

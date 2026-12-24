@@ -221,6 +221,7 @@ static ImVec2 g_dragOffset = ImVec2(0.0f, 0.0f);
 
 static int g_selectedCat = 1; // Default: Combat
 static float g_catIndicatorY = 0.0f;
+static float g_categoryTransition = 1.0f;
 
 static char g_searchQuery[64] = "";
 static float g_scroll = 0.0f;
@@ -309,8 +310,11 @@ void render(float anim)
     ImDrawList* fg = ImGui::GetBackgroundDrawList();
     // Foreground solo para overlays (bind notice al final).
     ImDrawList* fgTop = ImGui::GetForegroundDrawList();
-    // Rise usa Product Sans (font oficial). Fallback al font del tema.
-    ImFont* font = dx11::riseFont();
+    // Rise conserva Product Sans para las demas opciones, pero Native usa los
+    // glifos bitmap de default8 tanto en el chrome como en los settings ImGui.
+    ImFont* font = theme::FontIndex == 12
+        ? dx11::nativeFont(gui::nativeTextShadow())
+        : dx11::riseFont();
     if (!font)
         font = ImGui::GetFont();
     ModuleManager& mgr = ModuleManager::get();
@@ -490,7 +494,7 @@ void render(float anim)
         ImVec2 titleSz = font->CalcTextSizeA(fontSz, FLT_MAX, 0.0f, title);
 
         // Versión "6.9.5" en color de acento justo al lado
-        const char* ver = "1.1.0";
+        const char* ver = "1.1.1";
         float verSz = 12.0f * userScale;
         fg->AddText(font, verSz, ImVec2(titleX + titleSz.x + 4.0f, titleY + 2.0f),
                     accent, ver);
@@ -535,10 +539,14 @@ void render(float anim)
 
         if (hovered && io.MouseClicked[0] && !io.WantCaptureMouse)
         {
-            g_selectedCat = i;
-            g_scroll = g_scrollTarget = 0.0f;
-            g_themeScroll = g_themeScrollTarget = 0.0f;
-            g_themeFilter = -1;
+            if (g_selectedCat != i)
+            {
+                g_selectedCat = i;
+                g_categoryTransition = 0.0f;
+                g_scroll = g_scrollTarget = 0.0f;
+                g_themeScroll = g_themeScrollTarget = 0.0f;
+                g_themeFilter = -1;
+            }
         }
 
         if (hovered && !selected)
@@ -558,6 +566,14 @@ void render(float anim)
                        itemMin.y + (catItemH - catTextSz) * 0.5f);
         fg->AddText(font, catTextSz, textPos, textCol, kRiseCats[i].name);
     }
+
+    // Entrada breve del contenido al cambiar de categoria, independiente del
+    // desplazamiento de la pill activa de la sidebar.
+    g_categoryTransition = ImMin(1.0f, g_categoryTransition + dt / 0.20f);
+    const float categoryEase = easeOutExpo(g_categoryTransition);
+    const float categoryFade = 0.12f + 0.88f * categoryEase;
+    const float categoryOffsetY = (1.0f - categoryEase) * 9.0f * userScale;
+    const float contentFade = fade * categoryFade;
 
     // ========================================================================
     // Panel de Contenido Derecho
@@ -582,7 +598,7 @@ void render(float anim)
         fg->AddText(font, catTitleSz,
                     ImVec2(headerMin.x + 14.0f * userScale,
                            headerMin.y + (headerH - catTitleSz) * 0.5f),
-                    colors::text(fade), currentCatName);
+                    colors::text(contentFade), currentCatName);
 
         // Barra de búsqueda compacta a la derecha
         float searchW = 120.0f * userScale;
@@ -591,12 +607,12 @@ void render(float anim)
                          headerMin.y + (headerH - searchH) * 0.5f);
         ImVec2 searchMax(searchMin.x + searchW, searchMin.y + searchH);
 
-        fg->AddRectFilled(searchMin, searchMax, colors::secondary(fade), 11.0f);
-        fg->AddRect(searchMin, searchMax, IM_COL32(255, 255, 255, (int)(22.0f * fade)), 11.0f, 0, 1.0f);
+        fg->AddRectFilled(searchMin, searchMax, colors::secondary(contentFade), 11.0f);
+        fg->AddRect(searchMin, searchMax, IM_COL32(255, 255, 255, (int)(22.0f * contentFade)), 11.0f, 0, 1.0f);
 
         riseSearchHost("##rise_search_host_quick", "##rise_quick_search", "Search...",
                        searchMin, ImVec2(searchW, searchH), g_searchQuery,
-                       (int)sizeof(g_searchQuery), 8.0f, 2.0f, fade);
+                       (int)sizeof(g_searchQuery), 8.0f, 2.0f, contentFade);
     }
     else if (isSearchScreen)
     {
@@ -607,12 +623,12 @@ void render(float anim)
                          headerMin.y + (headerH - searchH) * 0.5f);
         ImVec2 searchMax(searchMin.x + searchW, searchMin.y + searchH);
 
-        fg->AddRectFilled(searchMin, searchMax, colors::secondary(fade), 12.0f);
+        fg->AddRectFilled(searchMin, searchMax, colors::secondary(contentFade), 12.0f);
         fg->AddRect(searchMin, searchMax, accent, 12.0f, 0, 1.0f);
 
         riseSearchHost("##rise_search_host_main", "##rise_main_search", "Type to search...",
                        searchMin, ImVec2(searchW, searchH), g_searchQuery,
-                       (int)sizeof(g_searchQuery), 10.0f, 3.0f, fade);
+                       (int)sizeof(g_searchQuery), 10.0f, 3.0f, contentFade);
     }
     else if (isThemeScreen)
     {
@@ -623,13 +639,13 @@ void render(float anim)
         fg->AddText(font, themeTitleSz,
                     ImVec2(headerMin.x + (contentW - themeTs.x) * 0.5f,
                            headerMin.y + (headerH - themeTitleSz) * 0.5f),
-                    IM_COL32(255, 255, 255, (int)(128.0f * fade)), themeTitle);
+                    IM_COL32(255, 255, 255, (int)(128.0f * contentFade)), themeTitle);
     }
 
     // Línea divisoria muy sutil bajo el header
     fg->AddLine(ImVec2(contentMin.x + 10.0f, headerMax.y),
                 ImVec2(contentMax.x - 10.0f, headerMax.y),
-                IM_COL32(255, 255, 255, (int)(12.0f * fade)), 1.0f);
+                IM_COL32(255, 255, 255, (int)(12.0f * contentFade)), 1.0f);
 
     // ========================================================================
     // ThemeScreen — fiel a ThemeScreen.java + ThemeComponent.java de Rise 6.9.5:
@@ -693,19 +709,19 @@ void render(float anim)
                     float e = g * 2.0f * userScale;
                     fg->AddRect(ImVec2(fmin.x - e, fmin.y - e), ImVec2(fmax.x + e, fmax.y + e),
                                 IM_COL32(255, 255, 255,
-                                         (int)(50.0f * fade * bloom / g)),
+                                         (int)(50.0f * contentFade * bloom / g)),
                                 7.0f, 0, 2.0f);
                 }
             }
 
             ImU32 kc = IM_COL32(kKeyColors[k][0], kKeyColors[k][1], kKeyColors[k][2],
-                                (int)(255.0f * fade * dim));
+                                (int)(255.0f * contentFade * dim));
             fg->AddRectFilled(fmin, fmax, kc, 5.0f);
             if (bloom > 0.01f)
-                fg->AddRect(fmin, fmax, IM_COL32(255, 255, 255, (int)(230.0f * fade * bloom)),
+                fg->AddRect(fmin, fmax, IM_COL32(255, 255, 255, (int)(230.0f * contentFade * bloom)),
                             5.0f, 0, 2.0f);
             else if (fHover)
-                fg->AddRect(fmin, fmax, IM_COL32(255, 255, 255, (int)(110.0f * fade * dim)),
+                fg->AddRect(fmin, fmax, IM_COL32(255, 255, 255, (int)(110.0f * contentFade * dim)),
                             5.0f, 0, 1.5f);
 
             if (fHover && io.MouseClicked[0])
@@ -716,7 +732,7 @@ void render(float anim)
         }
 
         // ---- Grid de temas ----
-        float gridTop = filterTop + 2.0f * (filterH + filterGap) + 10.0f * userScale;
+        float gridTop = filterTop + 2.0f * (filterH + filterGap) + 10.0f * userScale + categoryOffsetY;
         float gridW = contentW - padX * 2.0f;
         float cardGapX = 7.0f * userScale;
         float cardW = (gridW - cardGapX * 2.0f) / 3.0f;
@@ -793,7 +809,7 @@ void render(float anim)
                 continue;
 
             float om = an.opacity;
-            float cardFade = fade * om;
+            float cardFade = contentFade * om;
 
             ImVec2 cardMin(an.x, an.y);
             ImVec2 cardMax(an.x + cardW, an.y + cardH);
@@ -886,11 +902,11 @@ void render(float anim)
                     fg->AddRect(ImVec2(cardMin.x - e, cardMin.y - e),
                                 ImVec2(cardMax.x + e, cardMax.y + e),
                                 IM_COL32(tc.a[0], tc.a[1], tc.a[2],
-                                         (int)(45.0f * fade * sel / (float)g)),
+                                         (int)(45.0f * contentFade * sel / (float)g)),
                                 12.0f, 0, 2.0f);
                 }
                 fg->AddRect(cardMin, cardMax,
-                            IM_COL32(tc.a[0], tc.a[1], tc.a[2], (int)(255.0f * fade * sel)),
+                            IM_COL32(tc.a[0], tc.a[1], tc.a[2], (int)(255.0f * contentFade * sel)),
                             10.0f, 0, 2.0f);
             }
             else if (hovered)
@@ -948,10 +964,10 @@ void render(float anim)
             float barY = gridTop + pct * travel;
             fg->AddRectFilled(ImVec2(trackX, gridTop),
                               ImVec2(trackX + 4.0f, gridTop + gridVisibleH),
-                              IM_COL32(255, 255, 255, (int)(10.0f * fade)), 2.0f);
+                              IM_COL32(255, 255, 255, (int)(10.0f * contentFade)), 2.0f);
             fg->AddRectFilled(ImVec2(trackX, barY),
                               ImVec2(trackX + 4.0f, barY + barH),
-                              IM_COL32(255, 255, 255, (int)(38.0f * fade)), 2.0f);
+                              IM_COL32(255, 255, 255, (int)(38.0f * contentFade)), 2.0f);
         }
     }
 
@@ -1063,7 +1079,7 @@ void render(float anim)
     };
     std::vector<SettingsDrawer> drawersToRender;
 
-    float currentY = listMin.y + 4.0f - g_scroll;
+    float currentY = listMin.y + 4.0f + categoryOffsetY - g_scroll;
 
     for (Module* m : modules)
     {
@@ -1087,15 +1103,15 @@ void render(float anim)
             float hAnim = g_hoverAnim[m];
 
             // Fondo de la tarjeta: Rise UIColors.OVERLAY (0,0,0,50) + hover sutil
-            ImU32 cardBg = IM_COL32(0, 0, 0, (int)((50.0f + 25.0f * hAnim) * fade));
+            ImU32 cardBg = IM_COL32(0, 0, 0, (int)((50.0f + 25.0f * hAnim) * contentFade));
             fg->AddRectFilled(cMin, cMax, cardBg, 6.0f);
 
             // Borde sutil (acento cuando habilitado)
             float eAnim = g_enableAnim[m];
             ImU32 borderCol = (eAnim > 0.01f)
                 ? IM_COL32((int)(accentV4.x * 255.0f), (int)(accentV4.y * 255.0f),
-                           (int)(accentV4.z * 255.0f), (int)(55.0f * eAnim * fade))
-                : IM_COL32(255, 255, 255, (int)((12.0f + 14.0f * hAnim) * fade));
+                           (int)(accentV4.z * 255.0f), (int)(55.0f * eAnim * contentFade))
+                : IM_COL32(255, 255, 255, (int)((12.0f + 14.0f * hAnim) * contentFade));
             fg->AddRect(cMin, cMax, borderCol, 6.0f, 0, 1.0f);
 
             // Nombre del módulo
@@ -1105,7 +1121,7 @@ void render(float anim)
 
             ImU32 nameCol = (eAnim > 0.01f)
                 ? accent
-                : colors::text(fade * (0.80f + 0.20f * hAnim));
+                : colors::text(contentFade * (0.80f + 0.20f * hAnim));
 
             fg->AddText(font, nameFontSz, ImVec2(nameX, nameY), nameCol, m->name().c_str());
 
@@ -1118,7 +1134,7 @@ void render(float anim)
                 float tagSz = 11.0f * userScale;
                 fg->AddText(font, tagSz,
                             ImVec2(nameX + nameSz.x + 6.0f, nameY + 2.0f),
-                            colors::trinaryText(fade), catTag);
+                            colors::trinaryText(contentFade), catTag);
             }
 
             // Descripción del módulo
@@ -1127,7 +1143,7 @@ void render(float anim)
             if (!m->description().empty())
             {
                 fg->AddText(font, descFontSz, ImVec2(nameX, descY),
-                            colors::trinaryText(fade), m->description().c_str());
+                            colors::trinaryText(contentFade), m->description().c_str());
             }
 
             // Controles del lado derecho
@@ -1156,7 +1172,7 @@ void render(float anim)
                 fg->AddText(font, chSz,
                             ImVec2(chevMin.x + (chevW - chSzBox.x) * 0.5f,
                                    chevMin.y + (chevW - chSzBox.y) * 0.5f),
-                            chevHover ? colors::text(fade) : colors::trinaryText(fade), chev);
+                            chevHover ? colors::text(contentFade) : colors::trinaryText(contentFade), chev);
             }
 
             // Chip de Keybind
@@ -1192,15 +1208,15 @@ void render(float anim)
 
                 ImU32 bindBg = (mgr.binding() == m)
                     ? accent
-                    : (bindHover ? IM_COL32(35, 40, 52, (int)(220.0f * fade))
-                                 : colors::background(fade));
+                    : (bindHover ? IM_COL32(35, 40, 52, (int)(220.0f * contentFade))
+                                 : colors::background(contentFade));
                 fg->AddRectFilled(bindMin, bindMax, bindBg, 4.0f);
                 fg->AddRect(bindMin, bindMax,
-                            (mgr.binding() == m) ? accent : IM_COL32(255, 255, 255, (int)(20.0f * fade)),
+                            (mgr.binding() == m) ? accent : IM_COL32(255, 255, 255, (int)(20.0f * contentFade)),
                             4.0f, 0, 1.0f);
 
                 ImU32 bindTxtCol = (mgr.binding() == m) ? IM_COL32(20, 20, 20, 255)
-                                                        : colors::secondaryText(fade);
+                                                        : colors::secondaryText(contentFade);
                 fg->AddText(font, bindFontSz,
                             ImVec2(bindMin.x + (bindPillW - bindSz.x) * 0.5f,
                                    bindMin.y + (bindPillH - bindSz.y) * 0.5f),
@@ -1232,12 +1248,12 @@ void render(float anim)
                 // Línea divisoria muy tenue
                 fg->AddLine(ImVec2(cMin.x + 6.0f, cHeaderMax.y),
                             ImVec2(cMax.x - 6.0f, cHeaderMax.y),
-                            IM_COL32(255, 255, 255, (int)(12.0f * fade)), 1.0f);
+                            IM_COL32(255, 255, 255, (int)(12.0f * contentFade)), 1.0f);
 
                 // Fondo sutil del área de settings (mas visible que el card bg)
                 fg->AddRectFilled(ImVec2(cMin.x + 2.0f, cHeaderMax.y + 2.0f),
                                  ImVec2(cMax.x - 2.0f, cHeaderMax.y + 2.0f + natH * a),
-                                 IM_COL32(255, 255, 255, (int)(8.0f * fade * a)), 4.0f);
+                                 IM_COL32(255, 255, 255, (int)(8.0f * contentFade * a)), 4.0f);
 
                 ImVec4 slot(cMin.x + 6.0f, cHeaderMax.y + 4.0f,
                             cMax.x - 6.0f, cHeaderMax.y + 4.0f + natH);
@@ -1260,7 +1276,10 @@ void render(float anim)
         float fontBase = ImGui::GetStyle().FontSizeBase;
         if (fontBase <= 0.0f)
             fontBase = 16.0f;
-        ImGui::PushFont(nullptr, fontBase * userScale);
+        ImFont* settingsFont = theme::FontIndex == 12
+            ? dx11::nativeFont(gui::nativeTextShadow())
+            : nullptr;
+        ImGui::PushFont(settingsFont, fontBase * userScale);
 
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f * userScale, 6.0f * userScale));
@@ -1301,6 +1320,7 @@ void render(float anim)
         ImGui::SetNextWindowPos(ImVec2(listMin.x, listMin.y), ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(contentW, listVisibleH), ImGuiCond_Always);
         ImGui::SetNextWindowBgAlpha(0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_Alpha, categoryFade);
         ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 0.0f);
 
         ImGuiWindowFlags rootFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove |
@@ -1356,7 +1376,7 @@ void render(float anim)
         ImGui::End();
 
         ImGui::PopStyleColor(20);
-        ImGui::PopStyleVar(6);
+        ImGui::PopStyleVar(7);
         ImGui::PopFont();
     }
 

@@ -1,6 +1,7 @@
 #include "Interface.hpp"
 
 #include "Framework/ColorUtils.hpp"
+#include "Framework/Sound.hpp"
 #include "GUI/Theme.hpp"
 #include "GUI/Widgets.hpp"
 #include "Render/BlurHelper/BlurHelper.hpp"
@@ -11,6 +12,7 @@
 #include "Framework/Memory.hpp"
 #include "SDK/Core/Game.hpp"
 #include "SDK/Engine/Memory/FunctionRvas.hpp"
+#include "SDK/UI/ScrollView.hpp"
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -35,9 +37,10 @@ static const char* kFontNames[] = {
     "Product Sans Bold",
     "SF Pro",
     "SF Pro Bold",
-    "Sarabun"
+    "Sarabun",
+    "Native"
 };
-static const int kFontCount = 12;
+static const int kFontCount = 13;
 
 // --- Estado global del estilo de GUI ---
 int g_style = 2;             // Rise default; 1 remains reserved for legacy config migration.
@@ -50,6 +53,8 @@ float g_riseScale = 1.0f;    // Escala de ventana de Rise (0.5 .. 2.0)
 float g_glassOpacity = 0.78f;
 int g_glassMotion = 0;
 std::atomic_bool g_slotEasing{false};
+std::atomic_bool g_customInterface{false};
+bool g_nativeTextShadow = false;
 void* g_slotEasingTarget = nullptr;
 struct UiVec2
 {
@@ -218,7 +223,7 @@ void setStyle(int s)
     // removed style to Rise. The public selector skips the reserved value.
     if (s == 1)
         s = 2;
-    g_style = (s == 0 || (s >= 2 && s <= 4)) ? s : 2;
+    g_style = (s == 0 || (s >= 2 && s <= 5)) ? s : 2;
 }
 int solsticeAnim() { return g_solsticeAnim; }
 void setSolsticeAnim(int mode) { g_solsticeAnim = (mode == 1) ? 1 : 0; }
@@ -257,6 +262,15 @@ void uninstallSlotEasingHook()
     g_originalDrawImage = nullptr;
     g_slotEaseState = {};
 }
+bool smoothScrolling() { return scrollview::smoothScrolling(); }
+void setSmoothScrolling(bool enabled) { scrollview::setSmoothScrolling(enabled); }
+bool customInterface() { return g_customInterface.load(std::memory_order_relaxed); }
+void setCustomInterface(bool enabled)
+{
+    g_customInterface.store(enabled, std::memory_order_relaxed);
+}
+bool nativeTextShadow() { return g_nativeTextShadow; }
+void setNativeTextShadow(bool enabled) { g_nativeTextShadow = enabled; }
 } // namespace gui
 
 InterfaceModule::InterfaceModule()
@@ -271,9 +285,9 @@ void InterfaceModule::drawSettings()
 {
     // ---- Estilo de la GUI ----
     ImGui::SeparatorText("GUI Style");
-    const char* styles[] = {"Azyre", "Rise", "Glass", "Packet 3.1"};
+    const char* styles[] = {"Azyre", "Rise", "Glass", "Packet 3.1", "Liquid Glass"};
     int cur = gui::style() == 0 ? 0 : gui::style() - 1;
-    if (widgets::CCombo("Style##iface", &cur, styles, 4))
+    if (widgets::CCombo("Style##iface", &cur, styles, 5))
     {
         gui::setStyle(cur == 0 ? 0 : cur + 1);
         config::saveAll();
@@ -293,7 +307,7 @@ void InterfaceModule::drawSettings()
         ImGui::Unindent();
     }
 
-    if (gui::style() == 3)
+    if (gui::style() == 3 || gui::style() == 5)
     {
         ImGui::Indent();
         float opacity = gui::glassOpacity();
@@ -321,6 +335,35 @@ void InterfaceModule::drawSettings()
         config::saveAll();
     }
     ImGui::TextDisabled("Smoothly moves the native hotbar selection");
+
+    bool smoothScrolling = gui::smoothScrolling();
+    if (widgets::Checkbox("Smooth Scrolling (Unstable)##iface", &smoothScrolling))
+    {
+        gui::setSmoothScrolling(smoothScrolling);
+        config::saveAll();
+    }
+    ImGui::TextDisabled("Unstable utility; may interfere with native game menus");
+
+    ImGui::Spacing();
+    ImGui::SeparatorText("Experimental");
+    bool customInterface = gui::customInterface();
+    if (widgets::Checkbox("Custom Interface##iface", &customInterface))
+    {
+        gui::setCustomInterface(customInterface);
+        config::saveAll();
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("(unstable utility)");
+    ImGui::TextDisabled("Replaces the game's title, world and server screens.");
+
+    const char* moduleSounds[] = {"Celestial", "Pop"};
+    int moduleSound = sound::moduleSoundStyle() == sound::ModuleSoundStyle::Pop ? 1 : 0;
+    if (widgets::CCombo("Module Toggle Sound##iface", &moduleSound, moduleSounds, 2))
+    {
+        sound::setModuleSoundStyle(moduleSound == 1 ? sound::ModuleSoundStyle::Pop
+                                                     : sound::ModuleSoundStyle::Celestial);
+        config::saveAll();
+    }
 
     // ---- Color de acento ----
     ImGui::SeparatorText("Accent Color");
@@ -447,11 +490,31 @@ void InterfaceModule::drawSettings()
     if (widgets::CCombo("Global Font", &theme::FontIndex, kFontNames, kFontCount))
     {
         ImGuiIO& io = ImGui::GetIO();
-        if (theme::FontIndex >= 0 && theme::FontIndex < io.Fonts->Fonts.Size)
+        if (theme::FontIndex == 12)
+        {
+            if (ImFont* native = dx11::nativeFont(gui::nativeTextShadow()))
+                io.FontDefault = native;
+        }
+        else if (theme::FontIndex >= 0 && theme::FontIndex < 12 &&
+                 theme::FontIndex < io.Fonts->Fonts.Size)
         {
             io.FontDefault = io.Fonts->Fonts[theme::FontIndex];
+        }
+        config::saveAll();
+    }
+
+    if (theme::FontIndex == 12)
+    {
+        bool textShadow = gui::nativeTextShadow();
+        if (widgets::Checkbox("Text Shadow##iface_native_font", &textShadow))
+        {
+            gui::setNativeTextShadow(textShadow);
+            if (ImFont* native = dx11::nativeFont(textShadow))
+                ImGui::GetIO().FontDefault = native;
             config::saveAll();
         }
+        if (!dx11::nativeFont(false))
+            ImGui::TextDisabled("Native font atlas is unavailable in the active resource pack.");
     }
 
     ImGui::Spacing();
@@ -483,6 +546,7 @@ nlohmann::json InterfaceModule::saveSettings() const
     j["win_rounding"]   = theme::WindowRounding;
     j["item_spacing_y"] = theme::ItemSpacingY;
     j["font_index"]     = theme::FontIndex;
+    j["native_text_shadow"] = gui::nativeTextShadow();
     j["gui_style"]      = gui::style();
     j["blur_mode"]      = gui::blurMode();
     j["rise_blur_opacity"] = gui::riseBlurOpacity();
@@ -496,6 +560,9 @@ nlohmann::json InterfaceModule::saveSettings() const
     j["glass_opacity"]  = gui::glassOpacity();
     j["glass_motion"]   = gui::glassMotion();
     j["slot_easing"]    = gui::slotEasing();
+    j["smooth_scrolling"] = gui::smoothScrolling();
+    j["custom_interface"] = gui::customInterface();
+    j["module_sound"]   = static_cast<int>(sound::moduleSoundStyle());
     return j;
 }
 
@@ -520,7 +587,9 @@ void InterfaceModule::loadSettings(const nlohmann::json& j)
     if (j.contains("item_spacing_y"))
         theme::ItemSpacingY   = j["item_spacing_y"].get<float>();
     if (j.contains("font_index"))
-        theme::FontIndex = j["font_index"].get<int>();
+        theme::FontIndex = std::clamp(j["font_index"].get<int>(), 0, kFontCount - 1);
+    if (j.contains("native_text_shadow"))
+        gui::setNativeTextShadow(j["native_text_shadow"].get<bool>());
     if (j.contains("gui_style"))
         gui::setStyle(j["gui_style"].get<int>());
     if (j.contains("blur_mode"))
@@ -547,6 +616,16 @@ void InterfaceModule::loadSettings(const nlohmann::json& j)
         gui::setGlassMotion(j["glass_motion"].get<int>());
     if (j.contains("slot_easing"))
         gui::setSlotEasing(j["slot_easing"].get<bool>());
+    if (j.contains("smooth_scrolling"))
+        gui::setSmoothScrolling(j["smooth_scrolling"].get<bool>());
+    if (j.contains("custom_interface"))
+        gui::setCustomInterface(j["custom_interface"].get<bool>());
+    if (j.contains("module_sound"))
+    {
+        const int value = j["module_sound"].get<int>();
+        sound::setModuleSoundStyle(value == 1 ? sound::ModuleSoundStyle::Pop
+                                               : sound::ModuleSoundStyle::Celestial);
+    }
     // NO tocar ImGui aqui: loadSettings corre en Bootstrap, ANTES del primer
     // Present donde ImGui::CreateContext() ocurre. ImGui::GetIO() con contexto
     // null = access violation. El primer Present ya aplica FontIndex:
