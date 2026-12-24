@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -9,6 +10,58 @@ namespace mc::off {
 namespace fn
 {
     constexpr uintptr_t MinecraftClientTick = 0x04B360;
+    // StartMenuScreenController::tick (slot 7). Used to recognize the real
+    // title screen without guessing from the absence of a LocalPlayer.
+    constexpr uintptr_t StartMenuControllerTick = 0x14DED0;
+    // PlayScreenController::tick (slot 7), the native world/server selector.
+    constexpr uintptr_t PlayScreenControllerTick = 0x112530;
+    // PlayScreenController's native item activation path. mode=0/submode=0
+    // opens a local world at the selected collection index.
+    constexpr uintptr_t PlayScreenSelectItem = 0x1A74B0;
+    // PlayScreenController local-world edit route.
+    constexpr uintptr_t PlayScreenEditLocalWorld = 0x1A7380;
+    // PlayScreen native action closure call operators (create/edit/add server).
+    constexpr uintptr_t PlayScreenCreateWorldAction = 0x116CE0;
+    constexpr uintptr_t PlayScreenEditWorldAction = 0x116C20;
+    constexpr uintptr_t PlayScreenAddServerAction = 0x116B40;
+
+    // Native actor hurt overlay color resolver (sub_140322CF0).
+    constexpr uintptr_t ActorHurtOverlayColor = 0x322CF0;
+    // MatrixStack::rotate (sub_140088410), used by the camera hurt path.
+    constexpr uintptr_t MatrixRotate = 0x088410;
+    // Return addresses of the direction/impact rotations in
+    // sub_140313CB0. The separate death tilt at RVA 0x313D98 stays vanilla.
+    constexpr uintptr_t CameraHurtDirectionRotateReturn = 0x313DE2;
+    constexpr uintptr_t CameraHurtImpactRotateReturn = 0x313E2B;
+    constexpr uintptr_t CameraHurtRecoveryRotateReturn = 0x313E45;
+
+    // MoveInputHandler::tick/update (sub_140225B30). It builds the normalized
+    // movement vector via sub_140226050; detouring the return lets FreeLook
+    // rotate that vector without changing keyboard state or camera yaw.
+    constexpr uintptr_t MoveInputHandlerUpdate = 0x225B30;
+
+    // VParticle slot-3 render overrides found in the active 0.15.10 image.
+    // All entries share the ABI: void render(Particle*, ScreenContext*, float).
+    // Kept in the SDK so feature modules never own build-specific addresses.
+    inline constexpr std::array<uintptr_t, 16> ParticleRenderers{
+        0x259720, 0x258030, 0x258660, 0x258960,
+        0x25C3D0, 0x25C640, 0x257DF0, 0x25BD10,
+        0x25C0F0, 0x25D150, 0x260770, 0x25B9E0,
+        0x25AD30, 0x25B3F0, 0x261140, 0x261600,
+    };
+
+    // VLevelRenderer shadow draw passes: front/back shadows and overlay.
+    constexpr uintptr_t LevelRendererShadowPass = 0x30B400;
+    constexpr uintptr_t LevelRendererShadowOverlay = 0x30B8B0;
+
+    // Weather precipitation predicate. The return address identifies the call
+    // made by the rain/snow drawing loop, so NoRender can suppress only that
+    // visual query while allowing the renderer's per-frame simulation to run.
+    constexpr uintptr_t WeatherPrecipitationAllowed = 0x68F720;
+    constexpr uintptr_t WeatherRendererPrecipitationCheckReturn = 0x313174;
+
+    // LevelRenderer's cloud pass resolves the sky.clouds resource and draws it.
+    constexpr uintptr_t LevelRendererRenderClouds = 0x30D1A0;
 
     constexpr uintptr_t ActorHurt = 0x4D5730;
     constexpr uintptr_t ActorActuallyHurt = 0x267DB0;
@@ -39,6 +92,19 @@ namespace fn
     // ItemStack copy constructor used by LocalPlayer's native
     // MobEquipmentPacket synchronization path.
     constexpr uintptr_t ItemStackCopy = 0x55D350;
+    // Extracts the localized enchantment-list model from an ItemStack's `ench`
+    // compound tag (sub_14055DBE0); adjacent formatter sub_140542070 turns it
+    // into the game-localized display string.
+    constexpr uintptr_t ItemStackEnchantments = 0x55DBE0;
+    constexpr uintptr_t FormatEnchantments = 0x542070;
+    constexpr uintptr_t VectorPointerDestructor = 0x03ABF0;
+    // Destroys the std::string elements in [begin,end) for the game's
+    // std::vector<std::string> enchantment formatter output.
+    constexpr uintptr_t EnchantmentStringVectorDestructor = 0x034880;
+    constexpr uintptr_t StringBufferFree = 0x031AF0;
+    // NameTagRenderer::render, confirmed by its class vtable and #playername
+    // layout/draw call in the active executable.
+    constexpr uintptr_t NameTagRendererRender = 0x094440;
 
     constexpr uintptr_t BlockSourceGetBlock = 0x5E73F0;
     constexpr uintptr_t BlockSourceMayPlace = 0x5E8120;
@@ -113,11 +179,16 @@ namespace fn
     // build to interpolate Actor body/head yaw pairs into model state.
     constexpr uintptr_t PlayerRendererModelSetup = 0x2D93F0;
 
-    // Humanoid model animation setup (sub_140321D00): (renderer, actor,
-    // partialTick). Called from the player renderer right after the render
-    // state is interpolated and before the model parts are drawn, so it is a
-    // safe point to capture the model pointer at renderer+0x248.
+    // Renderer animation helper (sub_140321D00): (renderer/context, actor,
+    // partialTick). It does NOT receive VHumanoidModel directly; its caller
+    // sub_1402C0420 keeps the model separately and passes the renderer here.
+    // Verified by REA in the current build.
     constexpr uintptr_t HumanoidModelAnimationSetup = 0x321D00;
+
+    // VHumanoidModel::setupAnim (sub_140239940): model in rcx, two floats in
+    // xmm2/xmm3 and four floats on the stack. It has no Actor argument and
+    // writes rightArm rotations at model+0x650/+0x654/+0x658 (radians).
+    constexpr uintptr_t HumanoidModelSetupAnim = 0x239940;
 
     // First person item rendering (sub_1402FB690). The item chain it builds is
     // the Java 1.8 transformFirstPersonItem:
@@ -132,10 +203,28 @@ namespace fn
     // 0xB525DC=0.4. The three rotate call sites are the ones that carry the
     // swing, so they are also the ones a replacement arc has to silence.
     constexpr uintptr_t ItemInHandRender = 0x2FB690;
+    // First-person held-item actor-orientation transform called from
+    // ItemInHandRender. It derives two rotations from the actor state and
+    // applies them to the current matrix.
+    constexpr uintptr_t ItemInHandActorRotationTransform = 0x2FC5A0;
+    // Call return and matrix-rotate return sites used by the helper above.
+    constexpr uintptr_t ItemInHandActorRotationCallReturn = 0x2FB955;
+    constexpr uintptr_t ItemInHandActorYawRotationReturn = 0x2FC6DB;
+    constexpr uintptr_t ItemInHandActorRollRotationReturn = 0x2FC6F3;
+    // Return address of the initial first-person item translate call. Rise uses
+    // this point to alter equipped progress and prepend item/swing offsets.
+    constexpr uintptr_t ItemInHandBaseTranslateReturn = 0x2FBB87;
     constexpr uintptr_t ItemInHandSwingLiftReturn = 0x2FBBD7;   // sin(p^2*pi)*-20 on Y
     constexpr uintptr_t ItemInHandSwingTwistReturn = 0x2FBBFE;  // sin(sqrt(p)*pi)*-20 on Z
     constexpr uintptr_t ItemInHandSwingRotateReturn = 0x2FBC26; // sin(sqrt(p)*pi)*-80 on X
     constexpr uintptr_t ItemInHandSwingScaleReturn = 0x2FBC40;
+    // Native item-use pose rotations/translation run after transformFirstPersonItem.
+    // Rise replaces these when it draws its own block pose, while keeping the
+    // swing trio above. Confirmed in sub_1402FB690's RVA 0x2FBC40..0x2FBCE2 path.
+    constexpr uintptr_t ItemInHandUsePoseRotate1Return = 0x2FBC80;
+    constexpr uintptr_t ItemInHandUsePoseRotate2Return = 0x2FBCA3;
+    constexpr uintptr_t ItemInHandUsePoseRotate3Return = 0x2FBCC6;
+    constexpr uintptr_t ItemInHandUsePoseTranslateReturn = 0x2FBCE2;
 
     // Matrix helpers are shared by the item renderer and the model part
     // renderer, so overrides must be scoped by return address.
@@ -151,25 +240,46 @@ namespace fn
     // and recurses into the children. Verified in this build.
     constexpr uintptr_t ModelPartRender = 0x227660;
 
+    // ModelPart::translateAndRotate (sub_140227940): (part, matrix). Applies
+    // the part's offset and XYZ rotation triple to the supplied matrix. The
+    // held-item layer calls this directly for model+0x638 before drawing hand.
+    constexpr uintptr_t ModelPartTransform = 0x227940;
+
     // Humanoid model render (sub_140239630, vtable slot 9 of VHumanoidModel
-    // 0xE61E88): (model, actor, partialTick, ...). Documented for reference
-    // only: hooking it directly is NOT safe. Its full argument list is not
-    // typed, and any detour that calls non-trivial functions before jumping to
-    // the original destroys the volatile registers (r8/r9/xmm4+) it receives,
-    // which makes the player model disappear in second and third person.
+    // 0xE61E88). Full ABI recovered from the callee and its three direct
+    // callers: (model, actor, float a3, float a4, float a5, float a6, float a7,
+    // float a8). a3/a4 arrive in xmm2/xmm3; a5..a8 are stack floats. The
+    // function calls setupAnim before drawing rightArm, so a typed detour can
+    // safely forward every argument and scope the exact model/actor pair.
     constexpr uintptr_t HumanoidModelRender = 0x239630;
 
-    // Third person held item layer (sub_1402C2420, referenced only from render
-    // layer vtables): builds its own translate/rotate/scale chain on the shared
-    // matrix stack and draws with sub_1402FA2F0. Same hooking caveat as above.
-    constexpr uintptr_t PlayerHeldItemLayer = 0x2C2420;
-    constexpr uintptr_t PlayerHeldItemLayerSize = 0x326;
+    // Third-person held-item layer (sub_1402CDA40): (renderer, model, actor,
+    // partialTick). It transforms model+0x638 (rightArm) on the same matrix
+    // stack before drawing the held ItemStack; confirmed by IDA decompile.
+    constexpr uintptr_t HumanoidHeldItemLayerRender = 0x2CDA40;
+
+    // Native CapeRenderer::render(renderer, actor, partialTick). This routine
+    // reads the cape identifier from SkinInfo+0x30, resolves the Minecon cape
+    // resource, animates VPlayerModel::cape (+0xF00), and draws that part.
+    constexpr uintptr_t PlayerCapeRender = 0x2DEC80;
+
+    // MSVC std::string assign helper used by the game; (dest, src, length).
+    // Used only to temporarily select a built-in Minecon cape ID for rendering.
+    constexpr uintptr_t GameStringAssign = 0x34E40;
 
     // MouseDevice::feed(this, actionButtonId, buttonData, x, y, dx, dy,
     // forceMotionlessPointer): la entrada universal de input del juego.
     // actionButtonId 4 = wheel (0x78/0x7F arriba, 0x88/0x80 abajo).
     // RVA pendiente desde IDA (firma de Solstice no matchea este build).
     constexpr uintptr_t MouseDeviceFeed = 0;
+
+    // Native UI ScrollViewComponent. IDA confirms the wheel handler routes
+    // through ScrollViewComponent::setScrollPosition, while the per-frame
+    // animation callback applies its current offset to the child views.
+    constexpr uintptr_t ScrollViewWheelEvent = 0x0995E0;
+    // ScrollViewComponent::setScrollPosition(this, Vec2 const&).
+    constexpr uintptr_t ScrollViewSetPosition = 0x09A400;
+    constexpr uintptr_t ScrollViewAnimationStep = 0x099CF0;
 
     // Actor::moveTo (sub_1404D4FB0, slot 15 de la vtable, +120): el store
     // del target de red (+0xD08 pos, +0xD14 rot, +0xD1C flags) que escriben

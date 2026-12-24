@@ -285,7 +285,8 @@ inline CameraView computeView(const LocalPlayer& local, const Client& client,
     cam.fovDeg = fov;
     cam.aspect = (screenH > 1.0f) ? (screenW / screenH) : (16.0f / 9.0f);
 
-    const float effectiveFov = clampf(fov * zoomFovFactor(), 1.0f, 179.0f);
+    const float overrideFov = zoomFovOverride();
+    const float effectiveFov = clampf(overrideFov > 0.0f ? overrideFov : fov, 1.0f, 179.0f);
     cam.view = cam::detail::buildView(cam.pos, cam.yaw, cam.pitch);
     cam.proj = glm::perspective(deg2rad(effectiveFov), cam.aspect, 0.05f, 2048.0f);
 

@@ -152,7 +152,27 @@ ScanPacket runScanJob(bool localOnly)
     }
 
     std::vector<std::vector<uintptr_t>> out;
-    mem::scanMulti(queries, out);
+    // The broad scan is a fallback; rendered actors are also collected by
+    // PlayerRendererModelSetup. Stop once the local/client, one actor class,
+    // and a usable GameMode have been found instead of walking the entire
+    // process heap waiting for 64 instances of two mutually exclusive types.
+    auto scanComplete = [localOnly](const std::vector<std::vector<uintptr_t>>& found) {
+        if (found.empty() || found[0].empty())
+            return false;
+        if (localOnly)
+            return found.size() > 1 && !found[1].empty();
+        const bool clientFound = found.size() > 3 && !found[3].empty();
+        const bool actorFound = (found.size() > 1 && !found[1].empty()) ||
+                                (found.size() > 2 && !found[2].empty());
+        bool gameModeFound = false;
+        for (size_t i = 4; i < found.size(); ++i)
+            gameModeFound |= !found[i].empty();
+        // Either one actor or the GameMode is enough to prove that the world
+        // scan reached useful data. In an empty/single-player world, requiring
+        // a remote actor would otherwise force a complete process-heap walk.
+        return clientFound && (actorFound || gameModeFound);
+    };
+    mem::scanMulti(queries, out, scanComplete);
 
     if (!out.empty() && !out[0].empty())
         packet.local = out[0][0];
@@ -342,9 +362,7 @@ void Game::observeRenderedPlayer(uintptr_t actorAddress)
     if (!actorAddress)
         return;
     std::lock_guard<std::mutex> lock(renderedPlayersMutex_);
-    if (std::find(renderedPlayersPending_.begin(), renderedPlayersPending_.end(),
-            actorAddress) == renderedPlayersPending_.end())
-        renderedPlayersPending_.push_back(actorAddress);
+    renderedPlayersPending_.insert(actorAddress);
 }
 
 void Game::update()
@@ -352,6 +370,7 @@ void Game::update()
     auto now = std::chrono::steady_clock::now();
 
     bool scanOnLocalFound = false;
+    bool remoteListReplaced = false;
     {
         std::lock_guard<std::mutex> lock(g_scan.mutex);
         if (g_scan.resultReady)
@@ -385,14 +404,14 @@ void Game::update()
             }
 
             remotesRaw_.clear();
-            auto addUnique = [this](uintptr_t p) {
+            remoteListReplaced = true;
+            std::unordered_set<uintptr_t> remoteAddresses;
+            remoteAddresses.reserve(packet.remotes.size() + packet.serverPlayers.size());
+            auto addUnique = [this, &remoteAddresses](uintptr_t p) {
                 if (!p || p == local_)
                     return;
-                for (const Actor& a : remotesRaw_)
-                {
-                    if (a.address() == p)
-                        return;
-                }
+                if (!remoteAddresses.insert(p).second)
+                    return;
                 remotesRaw_.emplace_back(p);
             };
             for (uintptr_t p : packet.remotes)
@@ -410,20 +429,15 @@ void Game::update()
             // conservan hasta 2 ciclos (reubicaciones temporales del heap).
             {
                 std::unordered_map<uintptr_t, int> newStreak;
+                std::unordered_set<uintptr_t> inScan;
+                inScan.reserve(remotesRaw_.size());
+                for (const Actor& actor : remotesRaw_)
+                    inScan.insert(actor.address());
                 for (const Actor& a : remotes_)
                 {
                     if (!a.valid())
                         continue;
-                    bool inScan = false;
-                    for (const Actor& r : remotesRaw_)
-                    {
-                        if (r.address() == a.address())
-                        {
-                            inScan = true;
-                            break;
-                        }
-                    }
-                    if (inScan)
+                    if (inScan.contains(a.address()))
                         continue;
 
                     auto it = missStreak_.find(a.address());
@@ -464,14 +478,16 @@ void Game::update()
     // heap scan misses them (notably ServerPlayer subclasses on servers).
     // Transfer observations to the frame thread, then keep only live player
     // objects. RuntimeID is retained to let the ECS detect address reuse.
-    std::vector<uintptr_t> observed;
     {
         std::lock_guard<std::mutex> lock(renderedPlayersMutex_);
-        observed.swap(renderedPlayersPending_);
+        renderedPlayersObservedScratch_.clear();
+        renderedPlayersObservedScratch_.swap(renderedPlayersPending_);
     }
     bool renderedSetChanged = false;
-    for (uintptr_t address : observed)
+    for (uintptr_t address : renderedPlayersObservedScratch_)
     {
+        if (renderedPlayers_.contains(address))
+            continue;
         Actor actor(address);
         if (!actor.valid() || address == local_)
             continue;
@@ -480,36 +496,59 @@ void Game::update()
             table != mem::resolve(vt::ServerPlayer))
             continue;
         renderedPlayers_[address] = actor.runtimeId();
-    }
-    for (auto it = renderedPlayers_.begin(); it != renderedPlayers_.end();)
-    {
-        Actor actor(it->first);
-        if (!actor.valid() || it->first == local_ ||
-            (actor.vtable() != mem::resolve(vt::RemotePlayer) &&
-             actor.vtable() != mem::resolve(vt::ServerPlayer)))
-        {
-            it = renderedPlayers_.erase(it);
-            renderedSetChanged = true;
-            continue;
-        }
-        const uint64_t runtimeId = actor.runtimeId();
-        if (runtimeId && it->second != runtimeId)
-            it->second = runtimeId;
-        bool found = false;
-        for (const Actor& current : remotesRaw_)
-        {
-            if (current.address() == it->first)
-            {
-                found = true;
-                break;
-            }
-        }
-        if (!found)
+        const bool alreadyInRemoteList = std::find_if(remotesRaw_.begin(), remotesRaw_.end(),
+            [address](const Actor& current) { return current.address() == address; }) !=
+            remotesRaw_.end();
+        if (!alreadyInRemoteList)
         {
             remotesRaw_.push_back(actor);
             renderedSetChanged = true;
         }
-        ++it;
+    }
+
+    // Renderer observations arrive every frame. Validate retained addresses at
+    // a slower cadence, then cheaply reattach them if a broad scan replaces
+    // remotesRaw_ and doesn't find every visible ServerPlayer.
+    if (now - lastRenderedCleanup_ >= std::chrono::milliseconds(500))
+    {
+        lastRenderedCleanup_ = now;
+        for (auto it = renderedPlayers_.begin(); it != renderedPlayers_.end();)
+        {
+            Actor actor(it->first);
+            const uintptr_t table = actor.vtable();
+            if (it->first == local_ || !actor.valid() ||
+                (table != mem::resolve(vt::RemotePlayer) &&
+                 table != mem::resolve(vt::ServerPlayer)))
+            {
+                it = renderedPlayers_.erase(it);
+                continue;
+            }
+            it->second = actor.runtimeId();
+            ++it;
+        }
+    }
+
+    if (remoteListReplaced)
+    {
+        std::unordered_set<uintptr_t> remoteAddresses;
+        remoteAddresses.reserve(remotesRaw_.size() + renderedPlayers_.size());
+        for (const Actor& actor : remotesRaw_)
+            remoteAddresses.insert(actor.address());
+        for (const auto& [address, runtimeId] : renderedPlayers_)
+        {
+            (void)runtimeId;
+            if (!remoteAddresses.insert(address).second)
+                continue;
+            Actor actor(address);
+            if (!actor.valid())
+                continue;
+            const uintptr_t table = actor.vtable();
+            if (table != mem::resolve(vt::RemotePlayer) &&
+                table != mem::resolve(vt::ServerPlayer))
+                continue;
+            remotesRaw_.push_back(actor);
+            renderedSetChanged = true;
+        }
     }
     if (renderedSetChanged)
         applyBotFilter();
@@ -522,10 +561,12 @@ void Game::update()
             client_ = client;
     }
 
-    // Poda continua por frame: actores que dejaron de ser validos (objeto
-    // liberado/reubicado) desaparecen al instante, sin esperar al scan.
-    if (!remotes_.empty())
+    // Actor validity reaches VirtualQuery and several native fields. A 100 ms
+    // cleanup is enough: consumers validate targets before dereferencing, and
+    // repeated per-frame probes scale poorly with large multiplayer lobbies.
+    if (!remotes_.empty() && now - lastRemotePrune_ >= std::chrono::milliseconds(100))
     {
+        lastRemotePrune_ = now;
         size_t w = 0;
         for (size_t i = 0; i < remotes_.size(); ++i)
         {
@@ -552,8 +593,9 @@ void Game::update()
         return;
     }
 
-    if (now - lastRemotes_ > std::chrono::milliseconds(300) &&
-        now - lastSubmit_ > std::chrono::milliseconds(300) &&
+    constexpr auto kRemoteRescanInterval = std::chrono::milliseconds(2000);
+    if (now - lastRemotes_ > kRemoteRescanInterval &&
+        now - lastSubmit_ > kRemoteRescanInterval &&
         remotesWanted_.exchange(false))
     {
         lastSubmit_ = now;

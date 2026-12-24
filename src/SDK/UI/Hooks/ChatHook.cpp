@@ -483,6 +483,8 @@ void* hkSendToServer(void* self, void* networkId, void* packet)
     if (packet)
     {
         uintptr_t p = reinterpret_cast<uintptr_t>(packet);
+        if (packets::MovePlayerPacket::templateCaptureEnabled())
+            packets::MovePlayerPacket::captureTemplate(p);
         if (blink::onOutgoingPacket(p))
             return nullptr; // capturado por el Blink: no sale al server
         mppAutoDump(p);
@@ -525,11 +527,12 @@ bool install()
 
 void uninstall()
 {
-    if (!origSendToServer)
-        return;
-    hook::remove(reinterpret_cast<void*>(mem::resolve(off::fn::SendToServer)));
-    origSendToServer = nullptr;
-    MC_LOG("[Chat] sendToServer hook removed");
+    if (origSendToServer)
+    {
+        hook::remove(reinterpret_cast<void*>(mem::resolve(off::fn::SendToServer)));
+        origSendToServer = nullptr;
+        MC_LOG("[Chat] sendToServer hook removed");
+    }
 }
 
 bool display(const std::string& text)

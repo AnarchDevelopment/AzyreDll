@@ -17,6 +17,9 @@ namespace chain
     constexpr uintptr_t PlayerMoveInput = 0x1178;
     constexpr uintptr_t PlayerBlockSourceAlt = 0x1F0;
     constexpr uintptr_t ClientLevelRenderer = 0xF0;
+    // MinecraftClient constructor swaps its Options shared_ptr into +0x2C0.
+    // The shared_ptr's first qword is the live options object.
+    constexpr uintptr_t ClientOptions = 0x2C0;
     constexpr uintptr_t RendererDimension = 0x1E0;
     constexpr uintptr_t DimensionLevel = 0x48;
     constexpr uintptr_t RendererCamera = 0x2548;
@@ -39,6 +42,16 @@ namespace chain
     // Pendiente del decompile de buildBlock (como lee el hit).
     constexpr uintptr_t LevelHitResult = 0;
     constexpr int LevelHitResultIsPointer = 1;
+}
+
+namespace options
+{
+    // Options::load/save map this 32-bit field to the `game_thirdperson`
+    // setting. Values 0/1/2 are the native perspective modes.
+    constexpr uintptr_t Perspective = 0x148;
+    constexpr int FirstPerson = 0;
+    constexpr int ThirdPersonBack = 1;
+    constexpr int ThirdPersonFront = 2;
 }
 
 namespace chat
@@ -64,29 +77,33 @@ namespace input
     constexpr uintptr_t InnerHandler = 0x10;
     constexpr uintptr_t InnerClickCooldown = 0x278;
     constexpr uintptr_t InnerClickCounter = 0x274;
+    // MoveInputHandler movement vector. IDA: sub_140226050 reads raw axes at
+    // +0x70/+0x74 and writes the normalized movement vector at +0x08/+0x0C.
+    constexpr uintptr_t MoveVectorX = 0x08; // left/right axis (left is positive)
+    constexpr uintptr_t MoveVectorZ = 0x0C; // forward/back axis (forward is positive)
+    constexpr uintptr_t RawAxisX = 0x70;
+    constexpr uintptr_t RawAxisZ = 0x74;
 }
 
 namespace model
 {
     // VHumanoidModel constructor (sub_1402391E0) creates rightArm at
-    // model+0x638. ModelPart rotation is at part+0x18; the constructor helper
-    // sub_140227280 converts its degree-valued source rotations to radians.
+    // model+0x638. ModelPart rotation is at part+0x18 and is stored in radians,
+    // confirmed by sub_140239940 before its ModelPart is rendered.
     constexpr uintptr_t HumanoidRightArm = 0x638;
     constexpr uintptr_t ModelPartRotation = 0x18;
     constexpr uintptr_t HumanoidLeftArm = 0x730;
     // ModelPart layout (stride 0xF8): +0/+4/+8 offset in pixels,
-    // +0x18/+0x1C/+0x20 rotation X/Y/Z in radians (sub_140227660 multiplies
-    // them by 180/pi before building the part matrix).
+    // +0x18/+0x1C/+0x20 rotation X/Y/Z in radians (sub_140239940 converts
+    // its degree inputs by multiplying them by 0.017453292).
     constexpr uintptr_t ModelPartOffsetX = 0x00;
+    constexpr uintptr_t ModelPartOffsetY = 0x04;
+    constexpr uintptr_t ModelPartSizeZ = 0x14;
     constexpr uintptr_t ModelPartRotationX = 0x18;
     constexpr uintptr_t ModelPartRotationY = 0x1C;
     constexpr uintptr_t ModelPartRotationZ = 0x20;
     constexpr uintptr_t ModelPartVisible = 0x25;
     constexpr uintptr_t ModelPartHidden = 0x70;
-    // Player renderer field holding the VHumanoidModel it animates and draws
-    // (sub_1402D93F0 stores swing progress and pose flags at model+0x1C/0x20/
-    // 0x21 and renders it through vtable slot 9).
-    constexpr uintptr_t RendererModel = 0x248;
 }
 
 namespace gameconst
@@ -106,9 +123,11 @@ namespace gameconst
 
 namespace misc
 {
-    constexpr uintptr_t Reach = 0xB52A70;
     constexpr uintptr_t HitboxExpand = 0x4B57B0;
     constexpr uintptr_t GlideFallback = 0x4D740B;
+    // Shared float literal used as the vanilla 3.0 reach value in this build.
+    // Reach temporarily overrides it while enabled and restores the captured value.
+    constexpr uintptr_t Reach = 0xB52A70;
 }
 
 namespace render

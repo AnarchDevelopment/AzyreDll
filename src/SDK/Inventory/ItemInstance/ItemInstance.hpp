@@ -33,6 +33,10 @@ public:
     // Id numerico legacy del Item* (o -1 si no se pudo leer).
     int itemId() const;
 
+    // Returns the game's localized enchantment names and levels from the
+    // ItemStack `ench` list. Empty means no valid enchantment data was present.
+    std::string enchantmentsText() const;
+
     // Dano melee del stack segun su id legacy (tabla vanilla de esta build:
     // espadas 4/5/6/7, hachas 3/4/5/6, picos 2/3/4/5, palas x.5, puno 1).
     // No contempla encantamientos (el NBT del stack no se parsea aca) ni

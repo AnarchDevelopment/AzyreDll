@@ -4,6 +4,8 @@
 #include "Framework/Math.hpp"
 #include "SDK/Engine/Memory/Offsets.hpp"
 #include "SDK/Engine/VTable/VTables.hpp"
+#include "SDK/Network/Packets/AnimatePacket.hpp"
+#include "SDK/Network/Packets/PacketSender.hpp"
 
 #include <cmath>
 #include <array>
@@ -41,6 +43,23 @@ public:
         if (addr)
             mem::rawRead(&id, addr + off::player::RuntimeID, sizeof(id));
         return id;
+    }
+
+    // Accessors confirmed from the active build's player renderer and armor
+    // equipment packet paths. These virtuals return ItemStack objects owned by
+    // the actor; they also work for remote players where InventoryPtr is not a
+    // valid source for equipment.
+    uintptr_t heldItemStackAddr() const
+    {
+        return equipmentStack(0x520, -1);
+    }
+
+    uintptr_t armorStackAddr(int slot) const
+    {
+        // 0=head, 1=torso, 2=legs, 3=feet (confirmed in sub_14041B760).
+        if (slot < 0 || slot > 3)
+            return 0;
+        return equipmentStack(0x5F0, slot);
     }
 
     Vec3 pos() const
@@ -363,8 +382,78 @@ public:
         }
     }
 
+    // Match the swing event cadence to the attack APS without changing native
+    // animation duration. While the local arm is still in its vanilla swing
+    // window, emit only the AnimatePacket; otherwise use ActorSwing, which
+    // advances the local arm and emits that same event.
+    bool swingAtCadence() const
+    {
+        if (!valid())
+            return false;
+
+        int duration = 6;
+        const uintptr_t durationFn = mem::resolve(off::fn::ActorGetSwingDuration);
+        if (durationFn)
+        {
+            __try
+            {
+                using GetDurationFn = int(__fastcall*)(void*);
+                duration = reinterpret_cast<GetDurationFn>(durationFn)(
+                    reinterpret_cast<void*>(addr));
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                duration = 6;
+            }
+        }
+        duration = duration > 0 ? duration : 1;
+
+        const bool swinging = mem::read<uint8_t>(addr + off::player::IsSwinging) != 0;
+        const int swingTime = mem::read<int>(addr + off::player::SwingTime);
+        if (!swinging || swingTime < 0 || swingTime >= duration / 2)
+            return swing();
+
+        const uintptr_t sender = mem::read<uintptr_t>(addr + off::player::PacketSender);
+        return packets::AnimatePacket::sendSwing(sender, runtimeId());
+    }
+
 protected:
     uintptr_t addr = 0;
+
+private:
+    uintptr_t equipmentStack(uintptr_t vtableOffset, int slot) const
+    {
+        if (!valid())
+            return 0;
+        const uintptr_t table = vtable();
+        const uintptr_t entry = table + vtableOffset;
+        if (!mem::isReadable(entry, sizeof(uintptr_t)))
+            return 0;
+
+        const uintptr_t getter = mem::read<uintptr_t>(entry);
+        if (!getter || !mem::isReadable(getter, 1))
+            return 0;
+
+        uintptr_t result = 0;
+        __try
+        {
+            if (vtableOffset == 0x520)
+            {
+                using HeldGetter = uintptr_t(__fastcall*)(uintptr_t);
+                result = reinterpret_cast<HeldGetter>(getter)(addr);
+            }
+            else
+            {
+                using ArmorGetter = uintptr_t(__fastcall*)(uintptr_t, int);
+                result = reinterpret_cast<ArmorGetter>(getter)(addr, slot);
+            }
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            result = 0;
+        }
+        return result && mem::isReadable(result, 0x20) ? result : 0;
+    }
 };
 
 }

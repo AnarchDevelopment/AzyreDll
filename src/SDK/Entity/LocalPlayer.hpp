@@ -28,7 +28,15 @@ public:
     bool leftClickFlag() const { return mem::read<uint8_t>(addr + off::player::LeftClickFlag) != 0; }
     void setLeftClickFlag(bool v) { mem::write<uint8_t>(addr + off::player::LeftClickFlag, v ? 1 : 0); }
 
-    bool isUsingItem() const { return mem::read<uint8_t>(addr + off::player::IsUsingItem) != 0; }
+    bool isUsingItem() const
+    {
+        if (!addr)
+            return false;
+
+        // The legacy offsets previously used as an item-use boolean were not
+        // valid. The confirmed native elapsed-use counter is at +0xF78.
+        return mem::read<int>(addr + off::player::TicksUsingItem) > 0;
+    }
 
     uintptr_t heldItemAddr() const
     {

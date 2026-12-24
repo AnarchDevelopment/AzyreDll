@@ -5,14 +5,13 @@
 
 namespace mc::off::camera {
 
-// Camera FOV load instruction used as the verified pattern anchor for Zoom.
-inline constexpr uint8_t ZoomFovPattern[] = {0xF3, 0x0F, 0x10, 0x87, 0x48, 0x17, 0x00, 0x00};
+// movss xmm0,[rcx+1A4h]; ret
+inline constexpr uint8_t ZoomFovPattern[] = {0xF3,0x0F,0x10,0x81,0xA4,0x01,0x00,0x00,0xC3};
 inline constexpr size_t ZoomOverwrittenBytes = 8;
-inline constexpr size_t ZoomFactorSlotOffset = 24;
+inline constexpr size_t ZoomJumpInstructionOffset = 8;
+inline constexpr size_t ZoomJumpRipAfterInstruction = 13;
+inline constexpr size_t ZoomFovSlotOffset = 16;
 inline constexpr size_t ZoomCaveSize = 32;
-inline constexpr size_t ZoomMultiplyInstructionOffset = 8;
-inline constexpr size_t ZoomJumpInstructionOffset = 16;
-inline constexpr size_t ZoomMultiplyRipAfterInstruction = 16;
-inline constexpr size_t ZoomJumpRipAfterInstruction = 21;
+inline constexpr float ZoomFixedFov = 30.0f;
 
 }

@@ -14,6 +14,7 @@
 #include <chrono>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace mc {
@@ -79,8 +80,11 @@ private:
     std::vector<Actor> remotesRaw_;
     std::unordered_map<uintptr_t, int> missStreak_;
     std::mutex renderedPlayersMutex_;
-    std::vector<uintptr_t> renderedPlayersPending_;
+    std::unordered_set<uintptr_t> renderedPlayersPending_;
+    std::unordered_set<uintptr_t> renderedPlayersObservedScratch_;
     std::unordered_map<uintptr_t, uint64_t> renderedPlayers_;
+    std::chrono::steady_clock::time_point lastRenderedCleanup_{};
+    std::chrono::steady_clock::time_point lastRemotePrune_{};
     std::atomic<bool> remotesWanted_{false};
     std::chrono::steady_clock::time_point lastSubmit_{};
     std::chrono::steady_clock::time_point lastRemotes_{};

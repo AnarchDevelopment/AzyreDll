@@ -17,6 +17,15 @@ constexpr uintptr_t ClientSkinInfoData = 0xE63A90;
 constexpr uintptr_t ServerSkinInfoData = 0xE87AC0;
 
 constexpr uintptr_t MinecraftClient = 0xE44B28; /* Like ClientInstance */
+// Menu controller/action tables confirmed against the active 0.15.10 image.
+constexpr uintptr_t StartMenuScreenController = 0xE56FA0;
+constexpr uintptr_t StartMenuPlayAction = 0xE56D00;
+constexpr uintptr_t StartMenuOptionsAction = 0xE56D70;
+constexpr uintptr_t StartMenuSkinsAction = 0xE56E18;
+constexpr uintptr_t PlayScreenController = 0xE51520;
+constexpr uintptr_t PlayScreenModel = 0xE5C168;
+constexpr uintptr_t PlayScreenCreateWorldAction = 0xE509F8;
+constexpr uintptr_t PlayScreenAddServerAction = 0xE50758;
 constexpr uintptr_t MoveInputHandler = 0xE618E8;
 constexpr uintptr_t ServerNetworkHandler = 0xE6BDA0;
 

@@ -37,6 +37,12 @@ namespace blocks
 
 namespace block
 {
+    // qword_140F69030: per-legacy-ID block collision/material descriptor
+    // table read by the game's collision path (sub_14028A120). The ID is a
+    // byte in that path; a null entry must be treated as unknown/unloaded.
+    constexpr uintptr_t CollisionDescriptorTable = 0xF69030;
+    constexpr int LegacyIdMax = 0xFF;
+
     inline constexpr uintptr_t IdCandidates[] = {
         0x08, 0x0C, 0x10, 0x14, 0x18, 0x1C, 0x20, 0x24,
         0x28, 0x2C, 0x30, 0x34, 0x38, 0x3C};

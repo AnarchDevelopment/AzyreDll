@@ -97,6 +97,25 @@ int BlockSource::getBlockId(int x, int y, int z) const
     return -1;
 }
 
+bool BlockSource::hasCollisionDescriptor(int legacyId) const
+{
+    if (legacyId < 0 || legacyId > off::block::LegacyIdMax)
+        return false;
+
+    const uintptr_t table = mem::resolve(off::block::CollisionDescriptorTable);
+    if (!table)
+        return false;
+
+    const uintptr_t entryAddress = table +
+        static_cast<uintptr_t>(legacyId) * sizeof(uintptr_t);
+    if (!mem::isReadable(entryAddress, sizeof(uintptr_t)))
+        return false;
+
+    const uintptr_t descriptor = mem::read<uintptr_t>(entryAddress);
+    // IDA's faulting instruction reads the descriptor's field at +0x2C.
+    return descriptor && mem::isReadable(descriptor + 0x2C, sizeof(uint32_t));
+}
+
 bool BlockSource::isAir(int x, int y, int z) const
 {
     int id = getBlockId(x, y, z);

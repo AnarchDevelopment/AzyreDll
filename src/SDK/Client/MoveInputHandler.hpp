@@ -47,6 +47,18 @@ public:
     void click();
     void clickFast();
 
+    // Rotate the computed local movement vector while preserving the player's
+    // world-space travel direction during FreeLook.
+    static bool installMovementYawHook();
+    static void setMovementYawOffset(float cameraMinusBodyYaw);
+    static void uninstallMovementYawHook();
+
+    // NoSlow scales the native movement vector after MoveInputHandler has
+    // computed it. A value of 1 disables the adjustment.
+    static bool installNoSlowHook();
+    static void setNoSlowMovementMultiplier(float multiplier);
+    static void uninstallNoSlowHook();
+
 private:
     uintptr_t addr = 0;
 };

@@ -26,6 +26,9 @@ public:
     uintptr_t getBlockPtrRef(int x, int y, int z) const;
     // Id numerico legacy del bloque (o -1 si no se pudo leer).
     int getBlockId(int x, int y, int z) const;
+    // True only when this build has a readable collision descriptor for the
+    // legacy block ID. Unknown IDs can crash the native collision traversal.
+    bool hasCollisionDescriptor(int legacyId) const;
     bool isAir(int x, int y, int z) const;
 
 private:

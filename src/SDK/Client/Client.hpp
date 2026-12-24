@@ -25,6 +25,44 @@ public:
     }
     uintptr_t address() const { return addr; }
 
+    // The client owns Options through a shared_ptr at +0x2C0. IDA confirms
+    // Options::save maps its 32-bit +0x148 field to `game_thirdperson`.
+    uintptr_t optionsAddr() const
+    {
+        if (!valid())
+            return 0;
+
+        uintptr_t options = 0;
+        if (!mem::rawRead(&options, addr + off::chain::ClientOptions,
+                sizeof(options)) || !options ||
+            !mem::isReadable(options + off::options::Perspective,
+                sizeof(int)))
+            return 0;
+        return options;
+    }
+
+    int perspective() const
+    {
+        const uintptr_t options = optionsAddr();
+        int value = -1;
+        if (!options || !mem::rawRead(&value,
+                options + off::options::Perspective, sizeof(value)) ||
+            value < off::options::FirstPerson ||
+            value > off::options::ThirdPersonFront)
+            return -1;
+        return value;
+    }
+
+    bool setPerspective(int value) const
+    {
+        if (value < off::options::FirstPerson ||
+            value > off::options::ThirdPersonFront)
+            return false;
+        const uintptr_t options = optionsAddr();
+        return options && mem::rawWrite(
+            options + off::options::Perspective, &value, sizeof(value));
+    }
+
     // The active-screen stack is a vector of 16-byte shared_ptr entries.
     // Return only the top object pointer; callers must not invoke an
     // unverified virtual function on it.

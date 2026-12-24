@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <vector>
 
 namespace mc::effects {
@@ -23,6 +24,13 @@ void uninstall();
 // muestre un vector no vacio con entradas sanas queda fijado; si la
 // fuente se corrompe (respawn, rejoin) se vuelve a sondear.
 std::vector<Effect> active();
+
+// Lee el vector de efectos propio de un Actor (Actor + 0xCB8). Se usa para
+// jugadores remotos; no depende del ScreenContext ni cambia la fuente local.
+std::vector<Effect> forActor(uintptr_t actorAddress);
+
+// Nombre inglés vanilla para los IDs que PotionHUD y los tags pueden mostrar.
+const char* displayName(int effectId);
 
 // True cuando ya se identifico de donde leer (debug/telemetria).
 bool sourceLocked();

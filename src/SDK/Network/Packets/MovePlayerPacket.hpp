@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Framework/Math.hpp"
 #include "Framework/Memory.hpp"
 
 #include <cstdint>
@@ -18,8 +19,17 @@ public:
     static constexpr uintptr_t YawOffset = 0x28;
     static constexpr uintptr_t HeadYawOffset = 0x2C;
     static constexpr uintptr_t ModeOffset = 0x30;
+    static constexpr uintptr_t OnGroundOffset = 0x31;
+    static constexpr uint8_t NormalMode = 0;
     static constexpr uintptr_t CopySize = 0x60;
     static constexpr bool LayoutConfirmed = true;
+
+    // The hook captures a native packet as a template; sendPosition changes
+    // only the confirmed coordinate fields before sending a waypoint.
+    static void setTemplateCaptureEnabled(bool enabled);
+    static bool templateCaptureEnabled();
+    static bool captureTemplate(uintptr_t address);
+    static bool sendPosition(const Vec3& position, bool onGround = false);
 
     explicit MovePlayerPacket(uintptr_t address = 0) : address_(address) {}
     uintptr_t address() const { return address_; }

@@ -70,6 +70,10 @@ namespace player
     constexpr uintptr_t HeadYaw = 0x218;
     // Previous-tick head yaw read by PlayerRenderer alongside HeadYaw.
     constexpr uintptr_t HeadYawPreviousField = 0x21C;
+    // Fields consumed by the native hurt overlay renderer (sub_140322CF0).
+    constexpr uintptr_t HurtRenderTime = 0x224;
+    constexpr uintptr_t HurtOverlayColor = 0x1C0;
+    constexpr uintptr_t DeathRenderTime = 0x234;
 
     // BODY ROT (0x0C) — CONFIRMADO por decompile de sub_1404D4560 (vtable
     // LocalPlayer slot 211). El orquestador lee `*((_DWORD *)a1 + 3)` =
@@ -102,13 +106,17 @@ namespace player
     constexpr uintptr_t LeftClickFlag = 0x105D;
     constexpr uintptr_t HotbarSlot = 0x10C0;
     constexpr uintptr_t MoveInputPtr = 0x1178;
+    // ActorSwing (sub_140268420) tests these fields to decide whether a new
+    // swing can start. +0xCD8 is swing time, not a hurt timer in this build.
+    constexpr uintptr_t IsSwinging = 0x0CD4;
+    constexpr uintptr_t SwingTime = 0x0CD8;
+    constexpr uintptr_t PacketSender = 0x0F80;
     constexpr uintptr_t IsHurt = 0x0CD4;
     constexpr uintptr_t HurtTime = 0x0CD8;
     constexpr uintptr_t PreviousSwingProgress = 0x0DE8;
     constexpr uintptr_t SwingProgress = 0x0DEC;
-    constexpr uintptr_t IsUsingItem = 0x08F8;
-    constexpr uintptr_t UseItemRemainingTicks = 0x0F58;
-    constexpr uintptr_t UseItemDuration = 0x0F6C;
+    // Actor::getTicksUsingItem (vtable slot 166) reads this native counter.
+    // Confirmed in sub_1404FD720 and used by the item-in-hand renderer.
     constexpr uintptr_t TicksUsingItem = 0x0F78;
     // Skin descriptor consumed by the player-renderer path (sub_1402DE840).
     constexpr uintptr_t SkinInfo = 0x0F40;
@@ -119,12 +127,22 @@ namespace player
 
 namespace skin
 {
+    // VClientSkinInfoData strings and cached cape feature model.
+    // The native CapeRenderer reads the cape identifier from +0x30.
+    constexpr uintptr_t CapeId = 0x30;
+    constexpr uintptr_t FeatureModel = 0x70;
     constexpr uintptr_t ServerPixelsBegin = 0x78;
     constexpr uintptr_t ServerPixelsEnd = 0x80;
     constexpr uintptr_t ClientImage = 0x78;
     constexpr uintptr_t ImagePixelsBegin = 0x40;
     constexpr uintptr_t ImagePixelsEnd = 0x48;
     constexpr size_t PixelBytes = 64u * 64u * 4u;
+}
+
+namespace model
+{
+    // VPlayerModel::cape, created from geometry.cape.
+    constexpr uintptr_t PlayerCapePart = 0xF00;
 }
 
 namespace attribute

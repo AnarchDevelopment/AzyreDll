@@ -79,10 +79,14 @@ bool readVector(uintptr_t base, std::vector<Effect>& out, bool strict)
         int id = mem::read<int>(b + i * 16);
         int dur = mem::read<int>(b + i * 16 + 4);
         int amp = mem::read<int>(b + i * 16 + 8);
-        if (strict && (id < 1 || id > 63 || dur < -1 || dur > kMaxTicks || amp < 0 || amp > 15))
+        // Actor keeps a fixed-sized effect table; unused entries have
+        // id=0/duration=0. Treat those as empty slots, not a corrupt vector.
+        if (strict && (id < 0 || id > 63 || dur < -1 || dur > kMaxTicks || amp < 0 || amp > 15))
             return false;
-        // Mismo filtro por entrada que el prototipo; solo ids mostrables.
-        if (id >= 1 && id <= 30 && dur > 0)
+        // Ignore vacant slots and only return values that can be rendered
+        // safely by the effect HUD / actor tags.
+        if (id >= 1 && id <= 30 && dur > 0 && dur <= kMaxTicks &&
+            amp >= 0 && amp <= 15)
             out.push_back({id, dur, amp});
     }
     return true;
@@ -278,6 +282,33 @@ std::vector<Effect> active()
 
     out.clear();
     return out;
+}
+
+std::vector<Effect> forActor(uintptr_t actorAddress)
+{
+    std::vector<Effect> out;
+    // The Actor-owned effect vector uses the same 16-byte entry layout as
+    // the local-player source. The vector contains vacant id=0 slots, so
+    // use the bounded lenient parser rather than rejecting its first slot.
+    readVector(actorAddress, out, false);
+    return out;
+}
+
+const char* displayName(int effectId)
+{
+    static constexpr const char* kNames[] = {
+        nullptr,
+        "Speed", "Slowness", "Haste", "Mining Fatigue", "Strength",
+        "Instant Health", "Instant Damage", "Jump Boost", "Nausea",
+        "Regeneration", "Resistance", "Fire Resistance", "Water Breathing",
+        "Invisibility", "Blindness", "Night Vision", "Hunger", "Weakness",
+        "Poison", "Wither", "Health Boost", "Absorption", "Saturation",
+        "Levitation", "Fatal Poison", "Conduit Power", "Slow Falling",
+        "Bad Omen", "Hero of the Village", "Darkness",
+    };
+    if (effectId < 1 || effectId >= static_cast<int>(sizeof(kNames) / sizeof(kNames[0])))
+        return nullptr;
+    return kNames[effectId];
 }
 
 bool sourceLocked()
