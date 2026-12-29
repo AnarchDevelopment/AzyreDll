@@ -21,6 +21,7 @@ public:
             {"shadows", shadows_},
             {"weather", weather_},
             {"clouds", clouds_},
+            {"fog", fog_},
         };
     }
 
@@ -30,6 +31,7 @@ public:
         shadows_ = j.value("shadows", shadows_);
         weather_ = j.value("weather", weather_);
         clouds_ = j.value("clouds", clouds_);
+        fog_ = j.value("fog", fog_);
     }
 
 private:
@@ -37,6 +39,7 @@ private:
     bool shadows_ = true;
     bool weather_ = false;
     bool clouds_ = false;
+    bool fog_ = false;
 };
 
 }

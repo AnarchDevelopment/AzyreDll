@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <intrin.h>
+#include <cstring>
 #include <utility>
 
 namespace mc {
@@ -235,9 +236,43 @@ bool installCloudHook()
     return true;
 }
 
-void ensureHooks(bool particles, bool shadows, bool weather, bool clouds)
+// The renderer recalculates the normalized FOG_CONTROL pair immediately
+// before uploading PerFrameConstants. Leave fog colour and distance alone.
+using FogFn = void(__fastcall*)(void*, void*, uintptr_t, float);
+FogFn g_fogOriginal = nullptr;
+std::atomic_bool g_hideFog{false};
+constexpr uintptr_t kFog = 0x304960;
+
+void __fastcall computeFog(void* renderer, void* context, uintptr_t arg, float partialTick)
 {
-    if (!particles && !shadows && !weather && !clouds)
+    g_fogOriginal(renderer, context, arg, partialTick);
+    if (g_hideFog.load(std::memory_order_relaxed))
+    {
+        constexpr float range[] = {2.f, 3.f};
+        mem::rawWrite(reinterpret_cast<uintptr_t>(renderer) + 0x2424, range, sizeof(range));
+    }
+}
+
+void installFogHook()
+{
+    constexpr unsigned char signature[] = {0x48,0x8B,0xC4,0x55,0x53,0x57,0x48,0x8D,0x68,0xA1};
+    const auto address = mem::resolve(kFog);
+    unsigned char bytes[sizeof(signature)]{};
+    if (!mem::rawRead(bytes, address, sizeof(bytes)) ||
+        std::memcmp(bytes, signature, sizeof(bytes)) ||
+        !hook::create(reinterpret_cast<void*>(address), reinterpret_cast<void*>(&computeFog),
+                      reinterpret_cast<void**>(&g_fogOriginal)))
+    {
+        g_fogOriginal = nullptr;
+        MC_LOG_ERROR("[NoRender] fog hook unavailable");
+    }
+    else
+        MC_LOG("[NoRender] FOG_CONTROL hook active");
+}
+
+void ensureHooks(bool particles, bool shadows, bool weather, bool clouds, bool fog)
+{
+    if (!particles && !shadows && !weather && !clouds && !fog)
         return;
 
     if (!g_hookInitAttempted)
@@ -266,10 +301,12 @@ void ensureHooks(bool particles, bool shadows, bool weather, bool clouds)
 
     if (clouds)
         installCloudHook();
+    if (fog && !g_fogOriginal)
+        installFogHook();
 }
 
 void syncOptions(bool moduleEnabled, bool particles, bool shadows,
-                 bool weather, bool clouds)
+                 bool weather, bool clouds, bool fog)
 {
     const bool hideParticles = moduleEnabled && particles;
     const bool hideShadows = moduleEnabled && shadows;
@@ -279,7 +316,8 @@ void syncOptions(bool moduleEnabled, bool particles, bool shadows,
     g_hideShadows.store(hideShadows, std::memory_order_relaxed);
     g_hideWeather.store(hideWeather, std::memory_order_relaxed);
     g_hideClouds.store(hideClouds, std::memory_order_relaxed);
-    ensureHooks(hideParticles, hideShadows, hideWeather, hideClouds);
+    g_hideFog.store(moduleEnabled && fog, std::memory_order_relaxed);
+    ensureHooks(hideParticles, hideShadows, hideWeather, hideClouds, moduleEnabled && fog);
 }
 
 }
@@ -292,12 +330,12 @@ NoRender::NoRender()
 
 void NoRender::onEnable()
 {
-    syncOptions(true, particles_, shadows_, weather_, clouds_);
+    syncOptions(true, particles_, shadows_, weather_, clouds_, fog_);
 }
 
 void NoRender::onDisable()
 {
-    syncOptions(false, particles_, shadows_, weather_, clouds_);
+    syncOptions(false, particles_, shadows_, weather_, clouds_, fog_);
 }
 
 void NoRender::onShutdown()
@@ -343,6 +381,12 @@ void NoRender::onShutdown()
         g_weatherPrecipitationCheckAttempted = false;
     }
 
+    g_hideFog.store(false, std::memory_order_relaxed);
+    if (g_fogOriginal)
+    {
+        hook::remove(reinterpret_cast<void*>(mem::resolve(kFog)));
+        g_fogOriginal = nullptr;
+    }
     if (g_cloudRenderTarget)
     {
         hook::remove(g_cloudRenderTarget);
@@ -362,8 +406,10 @@ void NoRender::drawSettings()
     changed |= widgets::Checkbox("Hide Rain/Snow##nr", &weather_);
     changed |= widgets::Checkbox("Hide Clouds##nr", &clouds_);
 
+    changed |= widgets::Checkbox("No render fog##nr", &fog_);
+
     if (changed)
-        syncOptions(enabled(), particles_, shadows_, weather_, clouds_);
+        syncOptions(enabled(), particles_, shadows_, weather_, clouds_, fog_);
 }
 
 MC_REGISTER_MODULE(NoRender);
