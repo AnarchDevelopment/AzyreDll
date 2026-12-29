@@ -354,6 +354,27 @@ std::atomic<float> g_equippedProgress{0.0f};
 std::atomic<float> g_swingEnvelope{0.0f};
 std::atomic<float> g_swingSquareFactor{0.0f};
 std::atomic<uint64_t> g_swingEnvelopeStamp{0};
+std::atomic<bool> g_itemPhysicsEnabled{false};
+std::atomic<float> g_itemPhysicsTilt{90.0f};
+std::atomic<float> g_itemPhysicsSpin{1.0f};
+std::atomic<bool> g_cameraBobbingSuppressed{false};
+uintptr_t g_itemPhysicsRotateReturn = 0;
+uintptr_t g_itemPhysicsModelReturn = 0;
+
+bool isCameraBobbingMatrix(void* matrix)
+{
+    if (!matrix)
+        return false;
+
+    const uintptr_t global = mem::resolve(off::render::CameraMatrixStackGlobal);
+    if (!global || !mem::isReadable(global, sizeof(uintptr_t)))
+        return false;
+
+    const uintptr_t storage = mem::read<uintptr_t>(global);
+    if (storage < 0x40 || !mem::isReadable(storage - 0x40, sizeof(uintptr_t)))
+        return false;
+    return reinterpret_cast<uintptr_t>(matrix) == storage - 0x40;
+}
 
 // One-shot diagnostic for the Rise first-person pose.
 std::atomic<bool> g_blockPresetLogged{false};
@@ -442,6 +463,33 @@ void __fastcall matrixRotateDetour(void* matrix, float angleDegrees,
         return;
 
     const uintptr_t returnAddress = reinterpret_cast<uintptr_t>(_ReturnAddress());
+
+    if (g_cameraBobbingSuppressed.load(std::memory_order_relaxed) &&
+        isCameraBobbingMatrix(matrix) &&
+        (returnAddress == mem::resolve(off::fn::CameraBobbingRotateReturn1) ||
+         returnAddress == mem::resolve(off::fn::CameraBobbingRotateReturn2) ||
+         returnAddress == mem::resolve(off::fn::CameraBobbingRotateReturn3)))
+    {
+        return;
+    }
+
+    const bool itemPhysicsSpinSite = returnAddress == g_itemPhysicsRotateReturn;
+    const bool itemPhysicsModelSite = returnAddress == g_itemPhysicsModelReturn;
+    if (g_itemPhysicsEnabled.load(std::memory_order_relaxed) &&
+        (itemPhysicsSpinSite || itemPhysicsModelSite))
+    {
+        // The block-item path supplies the continuous yaw spin. The normal
+        // item-model path supplies a camera/model orientation instead, so do
+        // not scale that angle. Both paths then receive the physical tilt.
+        const float spin = g_itemPhysicsSpin.load(std::memory_order_relaxed);
+        const float tilt = g_itemPhysicsTilt.load(std::memory_order_relaxed);
+        original(matrix, itemPhysicsSpinSite ? angleDegrees * spin : angleDegrees,
+                 axisX, axisY, axisZ);
+        if (std::fabs(tilt) > 0.001f)
+            original(matrix, tilt, 1.0f, 0.0f, 0.0f);
+        return;
+    }
+
     const bool nativeUsePoseSite =
         returnAddress == mem::resolve(off::fn::ItemInHandUsePoseRotate1Return) ||
         returnAddress == mem::resolve(off::fn::ItemInHandUsePoseRotate2Return) ||
@@ -662,6 +710,13 @@ void __fastcall matrixTranslateDetour(void* matrix, float x, float y, float z)
         return;
 
     const uintptr_t returnAddress = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    if (g_cameraBobbingSuppressed.load(std::memory_order_relaxed) &&
+        isCameraBobbingMatrix(matrix) &&
+        returnAddress == mem::resolve(off::fn::CameraBobbingTranslateReturn))
+    {
+        return;
+    }
+
     if (returnAddress == mem::resolve(off::fn::ItemInHandUsePoseTranslateReturn) &&
         g_blockPoseActive.load(std::memory_order_relaxed) &&
         g_blockPreset.load(std::memory_order_relaxed) > 0 && isBlockingSword())
@@ -900,9 +955,40 @@ void publishRiseSettings(bool moduleEnabled, int blockAnimation, int swingAnimat
 }
 
 namespace animations {
+bool ensureMatrixTranslateHook()
+{
+    return installMatrixTranslateHook();
+}
+
 bool ensureMatrixRotateHook()
 {
     return installMatrixRotateHook();
+}
+
+void setCameraBobbingSuppressed(bool suppressed)
+{
+    g_cameraBobbingSuppressed.store(suppressed, std::memory_order_release);
+}
+
+bool setItemPhysicsTransform(bool enabled, float tiltDegrees, float spinSpeed)
+{
+    if (enabled && !installMatrixRotateHook())
+        return false;
+
+    if (enabled)
+    {
+        g_itemPhysicsRotateReturn = mem::resolve(off::fn::ItemEntitySpinRotateReturn);
+        g_itemPhysicsModelReturn = mem::resolve(off::fn::ItemEntityModelRotateReturn);
+        if (!g_itemPhysicsRotateReturn || !g_itemPhysicsModelReturn)
+            return false;
+    }
+
+    g_itemPhysicsTilt.store(std::clamp(tiltDegrees, -180.0f, 180.0f),
+                            std::memory_order_relaxed);
+    g_itemPhysicsSpin.store(std::clamp(spinSpeed, 0.0f, 3.0f),
+                            std::memory_order_relaxed);
+    g_itemPhysicsEnabled.store(enabled, std::memory_order_relaxed);
+    return true;
 }
 }
 
@@ -936,6 +1022,8 @@ void Animations::onDisable()
 void Animations::onShutdown()
 {
     onDisable();
+    g_cameraBobbingSuppressed.store(false, std::memory_order_release);
+    g_itemPhysicsEnabled.store(false, std::memory_order_relaxed);
     if (g_swingDurationTarget)
     {
         hook::remove(g_swingDurationTarget);

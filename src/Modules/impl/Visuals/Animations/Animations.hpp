@@ -8,6 +8,14 @@ namespace animations {
 // Shares the native matrix-rotate hook with camera features that need to
 // intercept render rotations without installing a conflicting MinHook hook.
 bool ensureMatrixRotateHook();
+// Shares the native matrix-translate hook with camera features.
+bool ensureMatrixTranslateHook();
+// Suppresses only the verified camera-bobbing call sites on the camera's
+// MatrixStack. The helper and the item MatrixStack keep running for hand bob.
+void setCameraBobbingSuppressed(bool suppressed);
+// ItemPhysics shares the matrix hook with Animations so MinHook never installs
+// two detours over the same native helper.
+bool setItemPhysicsTransform(bool enabled, float tiltDegrees, float spinSpeed);
 }
 
 class Animations : public Module
