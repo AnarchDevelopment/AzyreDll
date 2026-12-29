@@ -1,3 +1,4 @@
+#include "Input/MouseHook.hpp"
 #include "InputSystem.hpp"
 #include "KeySnapshot.hpp"
 
@@ -648,6 +649,7 @@ void updateFrame()
 
     int mdx = 0, mdy = 0;
     wheel::consumeMouseDelta(mdx, mdy);
+    mousehook::consumeMotion(mdx, mdy);
 
     ImVec2 mousePos(-FLT_MAX, -FLT_MAX);
     static ImVec2 virtualCursor(-FLT_MAX, -FLT_MAX);

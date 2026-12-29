@@ -2,9 +2,8 @@
 
 namespace mc::mousehook {
 
-// Hook a MouseDevice::feed del juego: la entrada universal de input que el
-// HIDController usa para el wheel (actionButtonId == 4). Con el RVA en
-// off::fn::MouseDeviceFeed, captura el scroll sobre la ventana del juego.
+// Prefer RAW motion. Use native relative motion only if RAW was empty.
+void consumeMotion(int& dx, int& dy);
 bool install();
 void uninstall();
 

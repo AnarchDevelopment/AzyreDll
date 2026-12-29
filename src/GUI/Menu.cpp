@@ -8,6 +8,7 @@
 #include "GUI/Theme.hpp"
 #include "GUI/Widgets.hpp"
 #include "Input/InputSystem.hpp"
+#include "SDK/UI/Hooks/KeyGateHook.hpp"
 #include "Input/WheelHook.hpp"
 #include "Modules/ModuleManager.hpp"
 #include "Modules/impl/Interface/Interface.hpp"
@@ -111,12 +112,12 @@ void setUiCapture(bool on)
 
 bool uiCapture()
 {
-    return g_uiCapture;
+    return g_uiCapture || keygate::panelOpen();
 }
 
 bool uiOwnsInput()
 {
-    return g_visible || g_hudEditing || g_uiCapture;
+    return g_visible || g_hudEditing || uiCapture();
 }
 
 void handleInput()

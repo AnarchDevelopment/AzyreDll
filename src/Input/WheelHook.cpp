@@ -191,10 +191,6 @@ static void parseRawMouse(const rawx::RawInput* raw)
     }
 }
 
-// Mouse gate for panels that explicitly own general UI input (menu/HUD editor).
-// Custom Chat does not set uiOwnsInput: its mouse buttons, relative movement
-// and wheel remain native. Keyboard capture is independent below, so typing in
-// chat cannot leak into gameplay without stopping the game's mouse path.
 static void gateRawInput(rawx::RawInput* raw)
 {
     if (!raw)
@@ -204,9 +200,8 @@ static void gateRawInput(rawx::RawInput* raw)
     {
         if (!mc::menu::uiOwnsInput())
             return;
-        // La rueda se preserva: parseRawMouse ya encoló una copia para ImGui;
-        // el juego también debe recibirla para no dejar muerto el scroll.
-        const bool wheel = (raw->data.mouse.usButtonFlags & rawx::kRiMouseWheel) != 0;
+        // Chat consumes wheel events exclusively after ImGui receives its copy.
+        const bool wheel = !keygate::panelOpen() && (raw->data.mouse.usButtonFlags & rawx::kRiMouseWheel) != 0;
         raw->data.mouse.usButtonFlags = wheel ? rawx::kRiMouseWheel : 0;
         if (!wheel)
             raw->data.mouse.usButtonData = 0;
@@ -220,6 +215,9 @@ static void gateRawInput(rawx::RawInput* raw)
                                      mc::keygate::shouldCaptureKeyboard();
         const bool blockChatKey = mc::keygate::shouldBlockT() &&
             (raw->data.keyboard.VKey == 'T' || raw->data.keyboard.VKey == 't');
+        // Keep releases for movement keys pressed before opening chat.
+        if (keygate::panelOpen() && (raw->data.keyboard.Flags & 1))
+            return;
         if (!captureKeyboard && !blockChatKey)
             return;
 
@@ -519,6 +517,8 @@ static BOOL WINAPI hkPeekMessageW(LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UI
         int delta = (short)HIWORD(lpMsg->wParam);
         feedWheelMsg(delta);
     }
+    if (r && (wRemoveMsg & PM_REMOVE))
+        keygate::gateMessage(lpMsg);
     return r;
 }
 
@@ -530,6 +530,8 @@ static BOOL WINAPI hkGetMessageW(LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UIN
         int delta = (short)HIWORD(lpMsg->wParam);
         feedWheelMsg(delta);
     }
+    if (r > 0)
+        keygate::gateMessage(lpMsg);
     return r;
 }
 

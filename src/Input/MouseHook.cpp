@@ -3,87 +3,78 @@
 #include "Framework/Hook.hpp"
 #include "Framework/Log.hpp"
 #include "Framework/Memory.hpp"
-#include "GUI/Menu.hpp"
 #include "Input/WheelHook.hpp"
-#include "SDK/Engine/Memory/FunctionRvas.hpp"
+#include "SDK/UI/Hooks/KeyGateHook.hpp"
+
+#include <atomic>
+#include <cstring>
 
 namespace mc::mousehook {
-
 namespace {
+// 0.15.10 mouse queue, called at 0x6BCDAA with seven arguments.
+constexpr uintptr_t kFeed = 0x780AF0;
+using Feed = void(__fastcall*)(void*, unsigned char, signed char, short, short, short, short);
+Feed original = nullptr;
+std::atomic<int> pendingX{}, pendingY{};
 
-using FeedFn = void(__fastcall*)(void*, char, int, short, short, short, short, uint8_t);
-FeedFn g_orig = nullptr;
-
-// Captura sin SEH (solo PODs, sin unwinding).
-void feedBody(char action, int data)
+void __fastcall feed(void* self, unsigned char action, signed char data,
+                     short x, short y, short dx, short dy)
 {
-    if (action == 4)
+    if (keygate::panelOpen() && reinterpret_cast<uintptr_t>(self) == mem::resolve(0xFDD470))
     {
-        // Semantica del MouseHook de Solstice:
-        // 0x78/0x7F = scroll arriba, 0x88/0x80 = scroll abajo.
-        if (data == 0x78 || data == 0x7F)
-            wheel::addGameDelta(120);
-        else if (data == 0x88 || data == 0x80)
-            wheel::addGameDelta(-120);
+        if (action == 0)
+        {
+            pendingX.fetch_add(dx, std::memory_order_relaxed);
+            pendingY.fetch_add(dy, std::memory_order_relaxed);
+            return;
+        }
+        if (action == 4)
+        {
+            if (data) wheel::addGameDelta(data > 0 ? 120 : -120);
+            return;
+        }
+        // Allow releases of buttons already held when opening chat.
+        if (action <= 3 && data != 0)
+            return;
     }
+    original(self, action, data, x, y, dx, dy);
+}
 }
 
-void __fastcall hkFeed(void* self, char action, int data, short x, short y,
-                       short dx, short dy, uint8_t force)
+void consumeMotion(int& dx, int& dy)
 {
-    __try
+    const int x = pendingX.exchange(0), y = pendingY.exchange(0);
+    if (!dx && !dy && keygate::panelOpen())
     {
-        feedBody(action, data);
+        dx = x;
+        dy = y;
     }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
-
-    // El wheel NUNCA se bloquea: scrollear la GUI tambien debe llegar al juego.
-    // El resto del feed pasa intacto.
-    g_orig(self, action, data, x, y, dx, dy, force);
 }
-
-} // namespace
 
 bool install()
 {
-    if (g_orig)
+    if (original)
         return true;
-
-    if (!off::fn::MouseDeviceFeed)
+    constexpr unsigned char signature[] = {0x4C,0x8B,0xDC,0x49,0x89,0x5B,0x18,0x66,0x45,0x89,0x4B,0x20};
+    unsigned char actual[sizeof(signature)]{};
+    const auto addr = mem::resolve(kFeed);
+    if (!mem::rawRead(actual, addr, sizeof(actual)) ||
+        std::memcmp(actual, signature, sizeof(actual)) ||
+        !hook::create(reinterpret_cast<void*>(addr), reinterpret_cast<void*>(&feed),
+                      reinterpret_cast<void**>(&original)))
     {
-        MC_LOG_ERROR("[MouseHook] off::fn::MouseDeviceFeed sin configurar "
-                     "(falta el RVA de MouseDevice::feed)");
+        original = nullptr;
+        MC_LOG_ERROR("[MouseHook] native chat pointer fallback unavailable");
         return false;
     }
-
-    uintptr_t addr = mem::resolve(off::fn::MouseDeviceFeed);
-    if (!mem::isReadable(addr, 16))
-    {
-        MC_LOG_ERROR("[MouseHook] MouseDevice::feed no legible @ 0x%llX",
-                     (unsigned long long)off::fn::MouseDeviceFeed);
-        return false;
-    }
-
-    if (!hook::create((void*)addr, (void*)&hkFeed, (void**)&g_orig))
-    {
-        MC_LOG_ERROR("[MouseHook] fallo hookeando MouseDevice::feed");
-        return false;
-    }
-
-    MC_LOG("[MouseHook] MouseDevice::feed hookeado @ 0x%llX",
-           (unsigned long long)off::fn::MouseDeviceFeed);
+    MC_LOG("[MouseHook] native chat pointer fallback installed");
     return true;
 }
 
 void uninstall()
 {
-    if (!g_orig)
-        return;
-    hook::remove((void*)mem::resolve(off::fn::MouseDeviceFeed));
-    g_orig = nullptr;
-    MC_LOG("[MouseHook] MouseDevice::feed deshookeado");
+    if (original)
+        hook::remove(reinterpret_cast<void*>(mem::resolve(kFeed)));
+    original = nullptr;
 }
-
 }
