@@ -395,6 +395,7 @@ void saveAll()
 
 void loadAll()
 {
+    bool chatConfigured = false;
     std::string path = defaultConfigPath();
     if (!path.empty())
     {
@@ -402,6 +403,8 @@ void loadAll()
         nlohmann::json root = readJsonFile(path, ok);
         if (ok)
         {
+            chatConfigured = root.contains("Custom Chat") &&
+                             root["Custom Chat"].contains("enabled");
             size_t loaded = applyAllModules(root);
             MC_LOG("[Config] Loaded %zu modules from %s", loaded, path.c_str());
         }
@@ -411,6 +414,17 @@ void loadAll()
         }
     }
 
+    // Install input hooks during bootstrap, never from static constructors.
+    if (!chatConfigured)
+    {
+        auto& mgr = ModuleManager::get();
+        const bool quiet = mgr.isQuiet();
+        mgr.setQuiet(true);
+        for (auto& module : mgr.all())
+            if (module->name() == "Custom Chat")
+                module->setEnabled(true);
+        mgr.setQuiet(quiet);
+    }
     g_bootSuppress = false;
 }
 
