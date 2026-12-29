@@ -177,7 +177,7 @@ void TargetStrafe::onRender()
         return;
 
     const CameraView camera = getCameraView(local, client);
-    const float fov = readGameFov();
+    const float fov = readNativeFov(Game::get().client(), readGameFov());
     Vec3 center = target.posExact();
     center.y = target.pos().y + 0.04f;
 

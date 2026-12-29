@@ -36,7 +36,8 @@ void NoHurtCam::onShutdown()
 
 void NoHurtCam::applyShakeSetting()
 {
-    // 0% completely suppresses the native hurt rotations; 100% is vanilla.
+    // The shared scale controls native MatrixStack rotations and the fallback
+    // Camera.hpp projection used by ESP/NameTags; 100% is vanilla.
     hurteffects::setCameraShakeScale(shakePercent_ / 100.0f);
 }
 

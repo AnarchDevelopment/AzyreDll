@@ -131,7 +131,7 @@ void Zoom::onRender()
     // Restore the original instruction once the exit transition completes.
     if (zooming_ || patch_.enabled)
     {
-        const float baseFov = readGameFov();
+        const float baseFov = readNativeFov(Game::get().client(), readGameFov());
         const float target = zooming_ ? fov_ : baseFov;
         const float current = patch_.enabled ? appliedFov_ : baseFov;
         const float k = smooth_ ? 1.0f - expf(-smoothSpeed_ * clampf(dt, 0.0f, 0.1f)) : 1.0f;

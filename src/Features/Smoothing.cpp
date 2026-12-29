@@ -1,4 +1,5 @@
 #include "Features/Smoothing.hpp"
+#include "SDK/Client/NativeCamera.hpp"
 #include "SDK/Entity/ActorOffsets.hpp"
 
 #include "Framework/Log.hpp"
@@ -127,6 +128,50 @@ Vec3 renderPos(uintptr_t actor, const Vec3& raw)
 {
     if (!std::isfinite(raw.x) || !std::isfinite(raw.y) || !std::isfinite(raw.z))
         return raw;
+
+    // Match the native actor renderer when its partial tick is available:
+    // it draws prevPosition (+0x18) -> current mPosition (+0x0C) with the
+    // renderAlpha passed to CameraBuildView. This avoids the speed-dependent
+    // lag of a chase interpolator when remote packets arrive in batches.
+    float alpha = nativecam::renderAlpha();
+    if (std::isfinite(alpha) && alpha >= 0.0f && alpha <= 1.0f && actor &&
+        mem::isReadable(actor + off::player::PosTrueX, sizeof(float) * 3) &&
+        mem::isReadable(actor + off::player::PrevPosX, sizeof(float) * 3))
+    {
+        Vec3 current{};
+        Vec3 previous{};
+        if (mem::rawRead(&current, actor + off::player::PosTrueX,
+                         sizeof(current)) &&
+            mem::rawRead(&previous, actor + off::player::PrevPosX,
+                         sizeof(previous)) &&
+            std::isfinite(current.x) && std::isfinite(current.y) &&
+            std::isfinite(current.z) && std::isfinite(previous.x) &&
+            std::isfinite(previous.y) && std::isfinite(previous.z))
+        {
+            const float dx = current.x - previous.x;
+            const float dy = current.y - previous.y;
+            const float dz = current.z - previous.z;
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 <= 100.0f)
+            {
+                // Preserve the caller's anchor offset: ESP/NameTags use
+                // center XZ + AABB feet Y, while Tracers may pass AABB min.
+                const Vec3 offset{raw.x - current.x, raw.y - current.y,
+                                  raw.z - current.z};
+                const Vec3 previousAnchor{previous.x + offset.x,
+                                          previous.y + offset.y,
+                                          previous.z + offset.z};
+                return {
+                    previousAnchor.x + (raw.x - previousAnchor.x) * alpha,
+                    previousAnchor.y + (raw.y - previousAnchor.y) * alpha,
+                    previousAnchor.z + (raw.z - previousAnchor.z) * alpha,
+                };
+            }
+            // A large jump is a teleport/reused actor. Use the current raw
+            // anchor instead of dragging a box across the world.
+            return raw;
+        }
+    }
 
     detail::PredState& ps = detail::preds()[actor];
     Vec3 out = detail::interpStep(ps, raw, detail::nowMs());

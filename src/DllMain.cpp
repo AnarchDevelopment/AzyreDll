@@ -15,6 +15,7 @@
 #include "SDK/UI/MainMenuActions.hpp"
 #include "SDK/Gameplay/Effects.hpp"
 #include "SDK/Core/Game.hpp"
+#include "SDK/Client/NativeCamera.hpp"
 #include "SDK/World/LocalCape.hpp"
 #include "SDK/UI/ScrollView.hpp"
 #include "Modules/impl/Interface/Interface.hpp"
@@ -68,6 +69,9 @@ static DWORD WINAPI Bootstrap(LPVOID)
     {
         MC_LOG("[BOOT] 10: game scanner...");
         mc::Game::get().install();
+        MC_LOG("[BOOT] 10d: native camera matrix hook...");
+        if (!mc::nativecam::install())
+            MC_LOG_ERROR("[Camera] failed to install native camera matrix hook");
         MC_LOG("[BOOT] 10c: start-menu detector...");
         mc::mainmenu::install();
         MC_LOG("[BOOT] 10a: hotbar easing hook...");
@@ -125,6 +129,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID)
         mc::localcape::uninstall();
         mc::ModuleManager::get().shutdownAll();
         mc::spotify::shutdown();
+        mc::nativecam::uninstall();
         mc::Game::get().uninstall();
         mc::input::shutdown();
         mc::sound::shutdown();

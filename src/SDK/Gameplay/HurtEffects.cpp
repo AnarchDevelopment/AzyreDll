@@ -138,4 +138,37 @@ float scaleCameraShakeAngle(uintptr_t caller, float angle)
         : angle;
 }
 
+bool cameraHurtAngles(uintptr_t actor, float renderAlpha,
+                     float& yawDelta, float& rollDelta)
+{
+    yawDelta = 0.0f;
+    rollDelta = 0.0f;
+    if (!actor || !mem::isReadable(actor + off::player::HurtRenderTime,
+                                   sizeof(int)) ||
+        !mem::isReadable(actor + off::player::HurtDuration, sizeof(int)) ||
+        !mem::isReadable(actor + off::player::HurtDirection, sizeof(float)))
+        return false;
+
+    const int timer = mem::read<int>(actor + off::player::HurtRenderTime);
+    const int duration = mem::read<int>(actor + off::player::HurtDuration);
+    const float direction = mem::read<float>(actor + off::player::HurtDirection);
+    if (timer <= 0 || duration <= 0 || !std::isfinite(direction))
+        return false;
+
+    // sub_140313CB0 computes ((timer - alpha) / duration), raises it to the
+    // fourth power, indexes the 65536-entry sine table and multiplies the
+    // result by -14 degrees for the roll. The first/last rotations are the
+    // direction pair around Y; the SDK projection does not need to duplicate
+    // the cancelling recovery pair when the native pose was captured.
+    const float progress = std::clamp(
+        (static_cast<float>(timer) - renderAlpha) /
+            static_cast<float>(duration),
+        0.0f, 1.0f);
+    const float curve = progress * progress * progress * progress;
+    const float scale = g_cameraShakeScale.load(std::memory_order_relaxed);
+    yawDelta = -direction * scale;
+    rollDelta = -14.0f * std::sin(curve * 3.14159265358979323846f) * scale;
+    return std::isfinite(yawDelta) && std::isfinite(rollDelta);
+}
+
 }
