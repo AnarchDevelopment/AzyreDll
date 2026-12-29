@@ -1,11 +1,12 @@
 #pragma once
 
+struct tagMSG;
+
 namespace mc::keygate {
 
-// Neutraliza el teclado del juego durante la captura de texto; no modifica
-// mensajes ni estado del mouse.
-bool install();
-void uninstall();
+// Called by the shared user32 message hooks.
+void gateMessage(tagMSG* msg);
+bool panelOpen();
 
 // Armar al abrir el panel; al desarmar queda una gracia corta para que el
 // KEYDOWN de salida no despierte la pausa del juego.
@@ -16,6 +17,5 @@ void setTBlockArmed(bool armed);
 bool shouldBlockT();
 bool shouldCaptureKeyboard();
 
-bool installed();
 
 }
