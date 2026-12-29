@@ -1,8 +1,9 @@
 #include "AutoGapple.hpp"
 
+#include "Framework/Log.hpp"
 #include "GUI/Widgets.hpp"
 #include "SDK/Core/Game.hpp"
-#include "SDK/Network/Packets/MobEquipmentPacket.hpp"
+#include "SDK/Network/Packets/UseItemPacket.hpp"
 
 #include <imgui.h>
 #include <algorithm>
@@ -18,6 +19,15 @@ constexpr int kNormalAppleMetadata = 0;
 constexpr ULONGLONG kUseStartGraceMs = 250;
 constexpr ULONGLONG kUseFallbackMs = 2500;
 constexpr ULONGLONG kAttemptCooldownMs = 1000;
+
+    int readUseDuration(const ItemInstance& item)
+    {
+        const uintptr_t itemAddress = item.item();
+        if (!itemAddress ||
+            !mem::isReadable(itemAddress + off::item::UseDuration, sizeof(int)))
+            return 0;
+        return mem::read<int>(itemAddress + off::item::UseDuration);
+    }
 
 } // namespace
 
@@ -44,7 +54,7 @@ void AutoGapple::onDisable()
 
 int AutoGapple::findAppleSlot() const
 {
-    LocalPlayer player = Game::get().localPlayer();
+    const LocalPlayer player = Game::get().localPlayer();
     if (!player.isLocal())
         return -1;
     Inventory inventory = player.inventory();
@@ -73,29 +83,18 @@ int AutoGapple::findAppleSlot() const
     return enchantedSlot;
 }
 
-bool AutoGapple::sendEquipment(int hotbarSlot)
-{
-    const LocalPlayer player = Game::get().localPlayer();
-    if (!player.isLocal() || hotbarSlot < 0 || hotbarSlot > 8)
-        return false;
-
-    const Inventory inventory = player.inventory();
-    if (!inventory.valid())
-        return false;
-    return packets::sendMobEquipment(player, hotbarSlot);
-}
-
 void AutoGapple::restoreServerSlot()
 {
-    if (overrideSlot_ < 0)
+    if (overrideSlot_ < 0 || originalUserSlot_ < 0 || originalUserSlot_ > 8)
         return;
 
-    const LocalPlayer player = Game::get().localPlayer();
+    LocalPlayer player = Game::get().localPlayer();
     if (player.isLocal())
     {
-        const int visibleSlot = player.hotbarSlot();
-        if (visibleSlot >= 0 && visibleSlot <= 8)
-            sendEquipment(visibleSlot);
+        Inventory inventory = player.inventory();
+        if (inventory.valid())
+            inventory.setSelectedSlot(originalUserSlot_);
+        player.setHotbarSlot(originalUserSlot_);
     }
 }
 
@@ -134,17 +133,25 @@ void AutoGapple::onTick()
         const bool usingItem = player.isUsingItem();
         sawUseAnimation_ = sawUseAnimation_ || usingItem;
         const ULONGLONG elapsed = now - overrideStarted_;
-        const bool userChangedSlot = player.hotbarSlot() != originalUserSlot_;
+        // Keep the apple selected for the entire native use cycle. Restoring
+        // the visible slot immediately after GameMode::useItem makes the
+        // actor tick see a different stack and cancel the consumption.
+        const bool userChangedSlot = player.hotbarSlot() != overrideSlot_;
         const bool failedToStart = elapsed >= kUseStartGraceMs && !sawUseAnimation_;
         const bool useFinished = elapsed >= kUseStartGraceMs && sawUseAnimation_ && !usingItem;
         const bool timedOut = elapsed >= kUseFallbackMs;
-        if (userChangedSlot || failedToStart || useFinished || timedOut)
+        if (userChangedSlot)
+        {
+            clearOverride();
+            nextAttempt_ = now + kAttemptCooldownMs;
+            status_ = "Restored after hotbar change";
+        }
+        else if (failedToStart || useFinished || timedOut)
         {
             restoreServerSlot();
             clearOverride();
             nextAttempt_ = now + kAttemptCooldownMs;
-            status_ = userChangedSlot ? "Restored after hotbar change"
-                    : failedToStart ? "Use animation did not start; restored slot"
+            status_ = failedToStart ? "Use animation did not start; restored slot"
                     : timedOut ? "Use timed out; restored slot"
                                : "Use finished; restored slot";
         }
@@ -190,37 +197,51 @@ void AutoGapple::onTick()
     }
 
     const ItemInstance apple(inventory.hotbarItem(appleSlot));
-    if (!apple.valid() || !sendEquipment(appleSlot))
+    if (!apple.valid())
     {
-        status_ = "MobEquipment packet could not be sent";
+        status_ = "Golden apple stack is invalid";
         nextAttempt_ = now + kAttemptCooldownMs;
         return;
     }
 
     // GameMode::useItem reads Inventory::selectedSlot for its UseItemPacket.
-    // Change it only during the native call; the rendered/local hotbar slot
-    // at LocalPlayer + 0x10C0 is never touched.
-    const int previousSelectedSlot = inventory.selectedSlot();
-    const int previousActorSlot = player.hotbarSlot();
+    // Keep both native slot fields on the apple until the use cycle completes.
     inventory.setSelectedSlot(appleSlot);
-    if (previousActorSlot != appleSlot)
-        player.setHotbarSlot(appleSlot);
-    // The native return value reports whether the ItemStack changed, not
-    // whether a use action started. Consumables decrement after their use
-    // duration, so a false result is normal while a golden apple is being eaten.
-    const bool stackChanged = Game::get().gameMode().useItem(apple, player.address());
-    inventory.setSelectedSlot(previousSelectedSlot);
-    if (previousActorSlot >= 0 && previousActorSlot <= 8 &&
-        previousActorSlot != appleSlot)
-        player.setHotbarSlot(previousActorSlot);
+    player.setHotbarSlot(appleSlot);
 
     overrideSlot_ = appleSlot;
     originalUserSlot_ = userSlot;
     overrideStarted_ = now;
-    sawUseAnimation_ = player.isUsingItem();
-    status_ = sawUseAnimation_ ? "Using golden apple..."
-                               : stackChanged ? "Item changed; waiting for use state"
-                                              : "Use requested; waiting for use state";
+
+    // The native return value reports whether the ItemStack changed, not
+    // whether a use action started. Consumables decrement after their use
+    // duration, so a false result is normal while a golden apple is being eaten.
+    // Prefer the actor-owned selected stack: this is the exact object used by
+    // the normal input path after the hotbar slot changes. Fall back to the
+    // inventory stack only when the actor getter is unavailable.
+    const uintptr_t activeStackAddress = player.heldItemStackAddr();
+    const ItemInstance activeStack(activeStackAddress);
+    const ItemInstance& useStack = activeStack.valid() ? activeStack : apple;
+    const bool packetSent = packets::sendUseItem(player, useStack, appleSlot);
+    const int duration = readUseDuration(useStack);
+    const bool forced = player.startUsingItem(useStack.address(), duration);
+    sawUseAnimation_ = forced || player.isUsingItem();
+    MC_LOG("[AutoGapple] use packet sent=%d duration=%d started=%d ticks=%d "
+           "stack=%p actorStack=%p",
+           packetSent ? 1 : 0, duration, sawUseAnimation_ ? 1 : 0,
+           player.ticksUsingItem(), reinterpret_cast<void*>(useStack.address()),
+           reinterpret_cast<void*>(activeStackAddress));
+    if (!sawUseAnimation_)
+    {
+        restoreServerSlot();
+        clearOverride();
+        nextAttempt_ = now + kAttemptCooldownMs;
+        status_ = packetSent ? "Use state did not start"
+                             : "Use packet could not be sent";
+        return;
+    }
+
+    status_ = "Using golden apple...";
 }
 
 void AutoGapple::drawSettings()

@@ -4,6 +4,11 @@
 
 #include <cstdint>
 
+namespace mc {
+class LocalPlayer;
+class ItemInstance;
+}
+
 namespace mc::packets {
 
 class UseItemPacket
@@ -43,5 +48,8 @@ public:
 private:
     uintptr_t address_ = 0;
 };
+
+bool sendUseItem(const mc::LocalPlayer& player, const mc::ItemInstance& item,
+                 int hotbarSlot);
 
 } // namespace mc::packets

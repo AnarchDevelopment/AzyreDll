@@ -108,7 +108,16 @@ bool sendMobEquipment(const LocalPlayer& player, int hotbarSlot)
     packet[kSelectedSlotOffset] = static_cast<uint8_t>(hotbarSlot);
     packet[kContainerIdOffset] = 0;
 
-    const bool sent = PacketSender::sendGameplay(packet);
+    // The native LocalPlayer tick sends MobEquipmentPacket through the actor's
+    // own PacketSender at Actor + 0xF80. The client connector sender is a
+    // different path and can be abstract/unavailable on this build.
+    const uintptr_t actorSenderAddress =
+        player.address() + off::player::PacketSender;
+    const uintptr_t actorSender =
+        mem::isReadable(actorSenderAddress, sizeof(uintptr_t))
+            ? mem::read<uintptr_t>(actorSenderAddress)
+            : 0;
+    const bool sent = PacketSender::send(actorSender, packet);
     destroyItemStackCopy(reinterpret_cast<uintptr_t>(packet + kItemStackOffset));
     return sent;
 }

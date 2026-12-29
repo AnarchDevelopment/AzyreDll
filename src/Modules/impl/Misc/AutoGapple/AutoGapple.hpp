@@ -20,7 +20,6 @@ public:
 
 private:
     int findAppleSlot() const;
-    bool sendEquipment(int hotbarSlot);
     void restoreServerSlot();
     void clearOverride();
 
