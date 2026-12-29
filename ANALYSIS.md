@@ -110,16 +110,26 @@ Read-only IDA queries for the `VChatScreen` vtable (`0x140E4BB48`) showed:
   raw mouse movement/wheel state.
 - The SDK's `Client::chatOpen()` identifies the native chat by checking the top
   entry of the screen stack at client offsets `+0x148/+0x150` against the
-  `VChatScreen` vtable. Custom Chat does not need to patch or replace this
-  screen to keep T from opening it.
+  `VChatScreen` vtable.
 
-The mouse lock was in Azyre's own overlay capture path: `CustomChat::openPanel`
-set `menu::uiCapture(true)`, making `menu::uiOwnsInput()` true. `WheelHook` then
-zeroed raw mouse buttons and relative movement while the overlay remained open;
-the chat drew a software cursor while Bedrock kept ownership of the real cursor.
-The new Custom Chat input path captures keyboard messages/raw keyboard only,
-keeps `uiCapture` off, and removes the overlay cursor. That leaves raw mouse,
-native cursor visibility, and wheel events under the game's normal UI lifecycle.
+The chat and slash handlers at 0x2149C0 and 0x2148F0 check 0x04F470.
+Their tail calls at 0x1C76F0 and 0x1C7A90 are the two callers of
+0x1CED20 in this IDA database. The replacement intercepts these factories
+before construction, preserving the native screen gate. Installation checks
+both prologues and rolls back if either fails. The fallback uses the T key.
+
+The shared user32 wheel hooks forward keyboard messages to KeyGate.
+Custom Chat does not hook NtUserPeekMessage or NtUserGetMessage.
+Only an open chat panel requests the shared software cursor. RAW relative
+motion takes priority over the native fallback at 0x780AF0 (seven arguments
+from 0x6BCDAA). The native mouse object is at 0xFDD470. Closed chat leaves
+the mouse feed unchanged. The panel reads the ImGui wheel directly and
+supports dragging the history scrollbar.
+
+Standalone test: build tests/ChatRouting.cpp with ChatOpenHook.cpp and
+KeyGateHook.cpp using /I src. It mocks the factories and verifies routing,
+rollback and message filtering. Check T, slash, Escape, scrolling, hotbar
+selection and returning to the native chat in a world.
 
 ## NameTags, player equipment, and enchantments (0.15.10.0)
 
@@ -772,3 +782,32 @@ factor locked until 150 ms of idle. Large changes (22% error) transition
 gradually and converge to within 0.8%. Only the multiplier is filtered,
 never the raw mouse deltas. FrameStats tests cover alternating 120/240
 FPS, sustained 60 and 240 FPS, and resuming after a pause.
+
+### Custom Chat message source and Rise timing
+
+IDA disassembly of 0x1400C5C00 shows the scrollback insertions at
+0x1400C5D6E and 0x1400C5DBE. Each path passes the same source message
+to 0x1400C61C0 with the HUD list at +0x140. The overlay reads the rows
+at +0x128 in chronological order and drains the HUD without importing
+its formatted rows. Genuine repeated scrollback rows still reach the
+optional stack counter.
+
+The local Rise Chat.java uses 500 ms exponential arrival movement,
+850 ms elastic opening with reduced overshoot, 300 ms closing and 400 ms
+opacity timing. TextBox.java moves the caret using a 19:1 weighted mean
+per millisecond and varies opacity sinusoidally. Azyre uses the equivalent
+elapsed-time expression with the ImGui IME position to follow UTF-8 edits.
+Run tests/ChatPresentation.cpp for standalone source and timing checks.
+
+### Chat sender fields and native key input
+
+IDA disassembly of sub_1400C90B0 (0.15.10.0) shows R8 copied to +0x08
+(raw body), RDX to +0x28 (sender), and the composed display text at +0x48.
+Custom Chat formats the first two fields once. Using the body as a name
+and prefixing the display text caused the extra <i> in the screenshot.
+
+The game queue drain calls 0x1406B8720 at 0x1406BCD33 with the key byte
+in CL and state in EDX. The consumer tests state == 1 at 0x14078C186.
+Custom Chat filters native presses during opening and keyboard capture,
+including the existing close grace. Releases still reach the game.
+tests/ChatRouting.cpp checks the field mapping and simulated key routes.
