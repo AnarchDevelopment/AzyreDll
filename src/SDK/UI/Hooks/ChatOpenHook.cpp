@@ -1,173 +1,113 @@
 #include "ChatOpenHook.hpp"
+#include "KeyGateHook.hpp"
 
 #include "Framework/Hook.hpp"
 #include "Framework/Log.hpp"
 #include "Framework/Memory.hpp"
 
-#include <windows.h>
-
 #include <atomic>
+#include <cstring>
 
 namespace mc::chatopen {
-
 namespace {
 
-// Interceptamos el punto de creación para que el ChatScreen no se apile. El
-// panel reemplazo recibe teclado/mouse por el pipeline compartido de ImGui.
-constexpr uintptr_t kOpenChatScreen = 0x2149C0;
-constexpr uintptr_t kOpenCommandChatScreen = 0x2148F0;
-constexpr uintptr_t kUiCanOpenChat = 0x04F470;
+// The game has already checked its screen stack at these two entry points.
+// Both would immediately construct ChatScreen through 0x1CED20.
+constexpr uintptr_t kChat = 0x1C76F0;
+constexpr uintptr_t kCommand = 0x1C7A90;
+using Open = void(__fastcall*)(void*);
+Open chat = nullptr, command = nullptr;
+std::atomic<bool> enabled{false};
+std::atomic<Request> pending{Request::None};
 
-std::atomic<bool> g_armed{false};
-std::atomic<bool> g_installed{false};
-std::atomic<int> g_request{0};
-
-// Firma laxa a proposito: solo el primer argumento esta confirmado. Reenviar
-// rcx/rdx/r8 tal cual mantiene al original intacto cuando no interceptamos.
-using OpenFn = char(__fastcall*)(void*, void*, void*);
-
-OpenFn g_origChat = nullptr;
-OpenFn g_origCommand = nullptr;
-
-// Both native openers call this screen-stack predicate before constructing a
-// ChatScreen. Preserve that gate (inventory/pause/etc. may reject chat) before
-// substituting our panel. The object chain is reproduced from the opener's
-// observed instructions: context+8 -> owner, owner+0x48 -> MinecraftClient.
-bool nativeAllowsChat(void* context)
+void __fastcall openChat(void* owner)
 {
-    const uintptr_t ctx = reinterpret_cast<uintptr_t>(context);
-    if (!ctx || !mem::isReadable(ctx + 8, sizeof(uintptr_t)))
-        return false;
-    const uintptr_t owner = mem::read<uintptr_t>(ctx + 8);
-    if (!owner || !mem::isReadable(owner + 0x48, sizeof(uintptr_t)))
-        return false;
-    const uintptr_t client = mem::read<uintptr_t>(owner + 0x48);
-    void* address = reinterpret_cast<void*>(mem::resolve(kUiCanOpenChat));
-    if (!client || !address || !mem::isReadable(client, sizeof(uintptr_t)) ||
-        !mem::isReadable(reinterpret_cast<uintptr_t>(address), 8))
-        return false;
-
-    using GuardFn = char(__fastcall*)(void*);
-    char allowed = 0;
-    __try
-    {
-        allowed = reinterpret_cast<GuardFn>(address)(reinterpret_cast<void*>(client));
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        return false;
-    }
-    return allowed != 0;
+    if (enabled.load())
+        pending.store(Request::Chat);
+    else
+        chat(owner);
 }
 
-char __fastcall detourChat(void* a, void* b, void* c)
+void __fastcall openCommand(void* owner)
 {
-    const bool routeToPanel = g_armed.load(std::memory_order_relaxed);
-    if (routeToPanel && nativeAllowsChat(a))
-    {
-        g_request.store((int)Request::Chat, std::memory_order_relaxed);
-        // La llamada nativa devuelve un booleano de apertura. Afirmar que la
-        // solicitud fue atendida evita que el handler reintente el screen;
-        // el objeto ChatScreen nunca llega a construirse ni a apilarse.
-        return 1;
-    }
-
-    char result = 0;
-    __try
-    {
-        result = g_origChat ? g_origChat(a, b, c) : (char)0;
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        result = 0;
-    }
-    return result;
+    if (enabled.load())
+        pending.store(Request::Command);
+    else
+        command(owner);
 }
 
-char __fastcall detourCommand(void* a, void* b, void* c)
-{
-    const bool routeToPanel = g_armed.load(std::memory_order_relaxed);
-    if (routeToPanel && nativeAllowsChat(a))
-    {
-        g_request.store((int)Request::Command, std::memory_order_relaxed);
-        return 1;
-    }
+// CoreWindow can enqueue input without passing through the Win32 message
+// filter. Key codes are the byte at event+4, and the state is the first int.
+constexpr uintptr_t kFeedKey = 0x6B8720;
+using FeedKey = void(__fastcall*)(unsigned char, int);
+FeedKey originalKey = nullptr;
 
-    char result = 0;
-    __try
-    {
-        result = g_origCommand ? g_origCommand(a, b, c) : (char)0;
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        result = 0;
-    }
-    return result;
+void __fastcall feedKey(unsigned char key, int state)
+{
+    // Keep releases for movement keys held before opening chat. ImGui
+    // samples the physical keyboard independently, including E and Escape.
+    if (state && enabled.load() &&
+        (keygate::shouldCaptureKeyboard() || pending.load() != Request::None))
+        return;
+    originalKey(key, state);
 }
 
-} // namespace
+bool attachKeys()
+{
+    constexpr unsigned char signature[] = {0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xEC,0x20};
+    unsigned char actual[sizeof(signature)]{};
+    const auto addr = mem::resolve(kFeedKey);
+    return mem::rawRead(actual, addr, sizeof(actual)) &&
+           !std::memcmp(actual, signature, sizeof(signature)) &&
+           hook::create(reinterpret_cast<void*>(addr), reinterpret_cast<void*>(&feedKey),
+                        reinterpret_cast<void**>(&originalKey));
+}
+
+bool attach(uintptr_t rva, Open replacement, Open& original)
+{
+    constexpr unsigned char signature[] = {0x40,0x57,0x48,0x83,0xEC,0x50,0x48,0xC7,0x44,0x24,0x20,0xFE};
+    unsigned char actual[sizeof(signature)]{};
+    const auto addr = mem::resolve(rva);
+    return mem::rawRead(actual, addr, sizeof(actual)) &&
+           !std::memcmp(actual, signature, sizeof(signature)) &&
+           hook::create(reinterpret_cast<void*>(addr), reinterpret_cast<void*>(replacement),
+                        reinterpret_cast<void**>(&original));
+}
+}
 
 void setArmed(bool armed)
 {
-    g_armed.store(armed, std::memory_order_relaxed);
+    enabled.store(armed);
     if (!armed)
-        g_request.store(0, std::memory_order_relaxed);
+        pending.store(Request::None);
 }
 
-bool armed()
-{
-    return g_armed.load(std::memory_order_relaxed);
-}
-
-Request consume()
-{
-    const int v = g_request.exchange(0, std::memory_order_relaxed);
-    if (v < 0 || v > 2)
-        return Request::None;
-    return (Request)v;
-}
+bool armed() { return enabled.load(); }
+Request consume() { return pending.exchange(Request::None); }
 
 bool install()
 {
-    if (g_installed.load())
+    if (chat && command)
         return true;
-
-    void* target = (void*)mem::resolve(kOpenChatScreen);
-    if (!target || !mem::isReadable((uintptr_t)target, 8))
+    if (!attach(kChat, openChat, chat) || !attach(kCommand, openCommand, command))
     {
-        MC_LOG_ERROR("[Chat] chat screen RVA 0x%llX not resolved",
-                     (unsigned long long)kOpenChatScreen);
+        uninstall();
+        MC_LOG_ERROR("[Chat] ChatScreen interception unavailable");
         return false;
     }
-
-    if (!hook::create(target, (void*)&detourChat, (void**)&g_origChat))
-        return false;
-
-    void* targetCmd = (void*)mem::resolve(kOpenCommandChatScreen);
-    if (targetCmd && mem::isReadable((uintptr_t)targetCmd, 8) &&
-        hook::create(targetCmd, (void*)&detourCommand, (void**)&g_origCommand))
-    {
-        MC_LOG("[Chat] vanilla chat/command screens intercepted");
-    }
-    else
-    {
-        MC_LOG_ERROR("[Chat] command screen RVA 0x%llX not intercepted",
-                     (unsigned long long)kOpenCommandChatScreen);
-    }
-
-    g_installed.store(true);
+    if (!attachKeys())
+        MC_LOG_ERROR("[Chat] Native keyboard gate unavailable");
+    MC_LOG("[Chat] ChatScreen and command factories intercepted");
     return true;
 }
 
 void uninstall()
 {
-    if (!g_installed.load())
-        return;
-
-    g_armed.store(false);
-    hook::remove((void*)mem::resolve(kOpenChatScreen));
-    hook::remove((void*)mem::resolve(kOpenCommandChatScreen));
-    g_installed.store(false);
+    setArmed(false);
+    if (originalKey) hook::remove(reinterpret_cast<void*>(mem::resolve(kFeedKey)));
+    originalKey = nullptr;
+    if (chat) hook::remove(reinterpret_cast<void*>(mem::resolve(kChat)));
+    if (command) hook::remove(reinterpret_cast<void*>(mem::resolve(kCommand)));
+    chat = command = nullptr;
 }
-
 }
