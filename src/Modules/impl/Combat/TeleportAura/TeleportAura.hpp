@@ -44,7 +44,7 @@ private:
     Vec3 pathOrigin_{};
     std::vector<Vec3> path_;
     std::chrono::steady_clock::time_point lastTargetUpdate_{};
-    std::chrono::steady_clock::time_point lastAttack_{};
+    std::chrono::steady_clock::time_point nextAttackAt_{};
 };
 
 }

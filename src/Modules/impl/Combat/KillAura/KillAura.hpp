@@ -74,9 +74,9 @@ private:
     std::chrono::steady_clock::time_point rotationRequestAt_{};
     std::chrono::steady_clock::time_point retryAfter_{};
     std::chrono::steady_clock::time_point lastSwing_{};
+    std::chrono::steady_clock::time_point nextAttackAt_{};
     std::unordered_map<uintptr_t, std::chrono::steady_clock::time_point>
         lastTargetAttacks_;
-    std::chrono::steady_clock::time_point lastAttack_{};
 };
 
 }

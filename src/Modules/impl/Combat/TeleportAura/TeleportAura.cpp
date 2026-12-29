@@ -148,7 +148,7 @@ void TeleportAura::onEnable()
     targetAddress_ = 0;
     lastMultipleTargetAddress_ = 0;
     lastTargetUpdate_ = {};
-    lastAttack_ = {};
+    nextAttackAt_ = {};
     path_.clear();
 }
 
@@ -159,7 +159,7 @@ void TeleportAura::onDisable()
     lastMultipleTargetAddress_ = 0;
     path_.clear();
     lastTargetUpdate_ = {};
-    lastAttack_ = {};
+    nextAttackAt_ = {};
 }
 
 bool TeleportAura::buildPath(const Vec3& start, const Vec3& target,
@@ -371,7 +371,7 @@ void TeleportAura::onFrame(float /*dt*/)
         targetAddress_ = 0;
         lastMultipleTargetAddress_ = 0;
         path_.clear();
-        lastAttack_ = {};
+        nextAttackAt_ = {};
     }
     else if (!dimension_)
     {
@@ -420,8 +420,10 @@ void TeleportAura::onFrame(float /*dt*/)
         [](const auto& a, const auto& b) { return a.first < b.first; });
 
     const float attackInterval = 1000.0f / clampf(aps_, 1.0f, 30.0f);
-    if (lastAttack_.time_since_epoch().count() != 0 &&
-        now - lastAttack_ < std::chrono::duration<float, std::milli>(attackInterval))
+    const auto period = std::chrono::duration_cast<
+        std::chrono::steady_clock::duration>(
+            std::chrono::duration<float, std::milli>(attackInterval));
+    if (nextAttackAt_.time_since_epoch().count() != 0 && now < nextAttackAt_)
         return;
 
     // Multiple mode cycles through the three nearest targets, one complete
@@ -447,7 +449,7 @@ void TeleportAura::onFrame(float /*dt*/)
     {
         targetAddress_ = 0;
         path_.clear();
-        lastAttack_ = now;
+        nextAttackAt_ = now + std::chrono::milliseconds(50);
         return;
     }
 
@@ -456,7 +458,7 @@ void TeleportAura::onFrame(float /*dt*/)
     {
         targetAddress_ = 0;
         path_.clear();
-        lastAttack_ = now;
+        nextAttackAt_ = now + std::chrono::milliseconds(50);
         return;
     }
 
@@ -466,7 +468,7 @@ void TeleportAura::onFrame(float /*dt*/)
     {
         targetAddress_ = 0;
         path_.clear();
-        lastAttack_ = now;
+        nextAttackAt_ = now + std::chrono::milliseconds(50);
         return;
     }
 
@@ -474,7 +476,24 @@ void TeleportAura::onFrame(float /*dt*/)
     pathOrigin_ = home;
     path_ = route;
     const bool sentAny = attackAlongPath(target, home, expectedRuntimeId, route);
-    lastAttack_ = now;
+    if (sentAny)
+    {
+        if (nextAttackAt_.time_since_epoch().count() == 0)
+            nextAttackAt_ = now + period;
+        else
+        {
+            do
+                nextAttackAt_ += period;
+            while (nextAttackAt_ <= now);
+        }
+    }
+    else
+    {
+        nextAttackAt_ = now + std::min(
+            period,
+            std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                std::chrono::milliseconds(50)));
+    }
     if (!sentAny)
     {
         targetAddress_ = 0;

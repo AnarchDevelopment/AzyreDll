@@ -253,7 +253,7 @@ void KillAura::clearTarget()
 void KillAura::onEnable()
 {
     lastDimension_ = Game::get().levelAddr();
-    lastAttack_ = {};
+    nextAttackAt_ = {};
     lastSwing_ = {};
     multiTargetCursor_ = 0;
     lastTargetAttacks_.clear();
@@ -341,29 +341,29 @@ void KillAura::updateFrame(float /*dt*/)
                          headYaw_ ? 90.0f : 0.0f);
 
         // Un cambio de objetivo invalida cualquier ack de una rotacion
-        // anterior. El ack nuevo se arma justo antes de cada ataque, no solo
-        // al adquirir objetivo: un jugador en movimiento cambia yaw/pitch
-        // entre golpes y el servidor valida cada InteractPacket contra el
-        // ultimo MovePlayerPacket recibido.
+        // anterior. Normal mantiene la request activa durante el intervalo;
+        // esperar un ack nuevo justo antes de cada golpe reducia el APS.
         if (rotationTarget_ != target.address())
         {
             rotationTarget_ = target.address();
-            rotationPending_ = false;
+            rotationAckBase_ = rot::appliedCount();
+            rotationRequestAt_ = now;
+            rotationPending_ = true;
         }
     }
 
     const float delayMs = randomizeAps_
         ? nextAttackDelayMs_
         : 1000.0f / clampf(cps_, 1.0f, 30.0f);
-    if (lastAttack_.time_since_epoch().count() != 0 &&
-        now - lastAttack_ < std::chrono::duration<float, std::milli>(delayMs))
+    const auto period = std::chrono::duration_cast<
+        std::chrono::steady_clock::duration>(
+            std::chrono::duration<float, std::milli>(delayMs));
+    if (nextAttackAt_.time_since_epoch().count() != 0 && now < nextAttackAt_)
         return;
 
-    // Cada golpe espera un MPP que lleve la orientacion de este objetivo.
-    // Normal ya renueva la request arriba; Flick la solicita ahora, al ritmo
-    // del ataque. El snapshot se toma ANTES de la request de Flick para que
-    // el siguiente paquete saliente sea el que confirme esta rotacion.
-    if (rotateMode_ != 0 && !rotationPending_)
+    // Flick solicita un MPP nuevo por golpe. Normal ya viene enviando la
+    // request durante todo el intervalo de ataque.
+    if (rotateMode_ == 2 && !rotationPending_)
     {
         rotationAckBase_ = rot::appliedCount();
         rotationRequestAt_ = now;
@@ -422,14 +422,23 @@ void KillAura::updateFrame(float /*dt*/)
     // despawned or the sender was temporarily unavailable, retry promptly so
     // one failed packet does not suppress the next real attack for a full APS
     // interval.
-    const float retryMs = sent ? delayMs : std::min(delayMs, 50.0f);
-    const auto configuredDelay = std::chrono::duration_cast<
-        std::chrono::steady_clock::duration>(
-            std::chrono::duration<float, std::milli>(delayMs));
-    const auto retryDelay = std::chrono::duration_cast<
-        std::chrono::steady_clock::duration>(
-            std::chrono::duration<float, std::milli>(retryMs));
-    lastAttack_ = now - (configuredDelay - retryDelay);
+    if (!sent)
+    {
+        nextAttackAt_ = now + std::chrono::duration_cast<
+            std::chrono::steady_clock::duration>(
+                std::chrono::duration<float, std::milli>(std::min(delayMs, 50.0f)));
+    }
+    else
+    {
+        if (nextAttackAt_.time_since_epoch().count() == 0)
+            nextAttackAt_ = now + period;
+        else
+        {
+            do
+                nextAttackAt_ += period;
+            while (nextAttackAt_ <= now);
+        }
+    }
     if (debug_)
     {
         static auto lastLog = std::chrono::steady_clock::time_point{};
@@ -498,7 +507,7 @@ void KillAura::updateRender()
     if (!local.valid() || !local.isLocal() || !Game::get().client().valid())
         return;
     const CameraView camera = getCameraView(local, Game::get().client());
-    const float fov = readGameFov();
+    const float fov = readNativeFov(Game::get().client(), readGameFov());
 
     // Rise interpolates the entity origin between game updates. Reuse Azyre's
     // shared renderer interpolation so the ring remains attached to its model.
@@ -568,8 +577,9 @@ void KillAura::recoverFromTransientFault()
     targetAddress_ = 0;
     rotationTarget_ = 0;
     rotationPending_ = false;
-    lastAttack_ = std::chrono::steady_clock::now();
-    retryAfter_ = lastAttack_ + std::chrono::milliseconds(250);
+    nextAttackAt_ = std::chrono::steady_clock::now() +
+                    std::chrono::milliseconds(250);
+    retryAfter_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
     clearTarget();
 }
 
@@ -581,6 +591,7 @@ void KillAura::onDisable()
     multiTargetCursor_ = 0;
     lastTargetAttacks_.clear();
     retryAfter_ = {};
+    nextAttackAt_ = {};
 }
 
 std::string KillAura::suffix() const
