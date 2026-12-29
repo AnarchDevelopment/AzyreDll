@@ -29,11 +29,29 @@ namespace fn
     constexpr uintptr_t ActorHurtOverlayColor = 0x322CF0;
     // MatrixStack::rotate (sub_140088410), used by the camera hurt path.
     constexpr uintptr_t MatrixRotate = 0x088410;
+    // Return address of ItemRenderer's dropped-item spin rotation in
+    // sub_1402D27E0. Used to scope ItemPhysics to world item entities.
+    constexpr uintptr_t ItemEntitySpinRotateReturn = 0x2D29F4;
+    // Normal item models use a second orientation call in the same renderer
+    // after resolving the item atlas/model. This is the non-block-item path.
+    constexpr uintptr_t ItemEntityModelRotateReturn = 0x2D2F41;
     // Return addresses of the direction/impact rotations in
     // sub_140313CB0. The separate death tilt at RVA 0x313D98 stays vanilla.
     constexpr uintptr_t CameraHurtDirectionRotateReturn = 0x313DE2;
     constexpr uintptr_t CameraHurtImpactRotateReturn = 0x313E2B;
     constexpr uintptr_t CameraHurtRecoveryRotateReturn = 0x313E45;
+    // Camera-bobbing MatrixStack call sites inside sub_140313E80. The helper
+    // must continue running so the native movement state remains available to
+    // ItemInHandRenderer; Only hand bobbing suppresses just these transforms.
+    constexpr uintptr_t CameraBobbingTranslateReturn = 0x313FD3;
+    constexpr uintptr_t CameraBobbingRotateReturn1 = 0x313FFE;
+    constexpr uintptr_t CameraBobbingRotateReturn2 = 0x314040;
+    constexpr uintptr_t CameraBobbingRotateReturn3 = 0x31405A;
+    // LevelRenderer camera pipeline. CameraBuildView writes the final native
+    // world-to-view matrix to its second argument after applying perspective,
+    // crouch/eye height and the hurt-camera rotations.
+    constexpr uintptr_t LevelRendererCameraUpdate = 0x313760;
+    constexpr uintptr_t CameraBuildView = 0x3142C0;
 
     // MoveInputHandler::tick/update (sub_140225B30). It builds the normalized
     // movement vector via sub_140226050; detouring the return lets FreeLook
@@ -72,6 +90,9 @@ namespace fn
     // duration (the caller compares swing progress against return_value / 2).
     // This is based on the current executable's ActorSwing decompile.
     constexpr uintptr_t ActorGetSwingDuration = 0x4DA4A0;
+    // Actor::startUsingItem (sub_1404FD2D0). Copies the active ItemStack into
+    // the actor and initializes the native use counter at Actor + 0xF78.
+    constexpr uintptr_t ActorStartUsingItem = 0x4FD2D0;
 
 
     constexpr uintptr_t BlockItemUseOn = 0x5201F0;
@@ -257,7 +278,6 @@ namespace fn
     // partialTick). It transforms model+0x638 (rightArm) on the same matrix
     // stack before drawing the held ItemStack; confirmed by IDA decompile.
     constexpr uintptr_t HumanoidHeldItemLayerRender = 0x2CDA40;
-
     // Native CapeRenderer::render(renderer, actor, partialTick). This routine
     // reads the cape identifier from SkinInfo+0x30, resolves the Minecon cape
     // resource, animates VPlayerModel::cape (+0xF00), and draws that part.

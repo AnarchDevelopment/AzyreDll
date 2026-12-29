@@ -63,6 +63,46 @@ public:
             options + off::options::Perspective, &value, sizeof(value));
     }
 
+    bool frameRateLimitEnabled(bool* value = nullptr) const
+    {
+        const uintptr_t options = optionsAddr();
+        if (!options || !mem::isReadable(options + off::options::LimitFramerate, sizeof(uint8_t)))
+            return false;
+
+        uint8_t enabled = 0;
+        if (!mem::rawRead(&enabled, options + off::options::LimitFramerate, sizeof(enabled)))
+            return false;
+        if (value)
+            *value = enabled != 0;
+        return true;
+    }
+
+    bool setFrameRateLimitEnabled(bool enabled) const
+    {
+        const uintptr_t options = optionsAddr();
+        if (!options || !mem::isReadable(options + off::options::LimitFramerate, sizeof(uint8_t)))
+            return false;
+
+        const uint8_t value = enabled ? 1u : 0u;
+        return mem::rawWrite(options + off::options::LimitFramerate, &value, sizeof(value));
+    }
+
+    bool viewBobbingEnabled(bool* value = nullptr) const
+    {
+        const uintptr_t options = optionsAddr();
+        if (!options || !mem::isReadable(options + off::options::ViewBobbing,
+                                         sizeof(uint8_t)))
+            return false;
+
+        uint8_t enabled = 0;
+        if (!mem::rawRead(&enabled, options + off::options::ViewBobbing,
+                          sizeof(enabled)))
+            return false;
+        if (value)
+            *value = enabled != 0;
+        return true;
+    }
+
     // The active-screen stack is a vector of 16-byte shared_ptr entries.
     // Return only the top object pointer; callers must not invoke an
     // unverified virtual function on it.

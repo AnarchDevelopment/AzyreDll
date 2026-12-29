@@ -22,7 +22,19 @@ namespace chain
     constexpr uintptr_t ClientOptions = 0x2C0;
     constexpr uintptr_t RendererDimension = 0x1E0;
     constexpr uintptr_t DimensionLevel = 0x48;
+    // +0x2548 is the renderer camera state block (0x480 bytes), not a Vec4.
+    // Keep the old name only for source compatibility; callers must not treat
+    // it as a position/direction tuple.
     constexpr uintptr_t RendererCamera = 0x2548;
+    constexpr uintptr_t RendererNativeFov = 0x1748;
+    constexpr uintptr_t RendererFovModifier = 0x1758;
+    constexpr uintptr_t RendererFovModifierPrev = 0x175C;
+    constexpr uintptr_t RendererFovFinal = 0x1760;
+    constexpr uintptr_t RendererFovFinalPrev = 0x1764;
+    constexpr uintptr_t RendererThirdPersonDistance = 0x1768;
+    constexpr uintptr_t RendererThirdPersonDistancePrev = 0x176C;
+    constexpr uintptr_t RendererThirdPersonClippedDistance = 0x1788;
+    constexpr uintptr_t RendererHurtCameraState = 0x217C;
     constexpr uintptr_t ClientChat = 0x2B0;
     // ChatHelper: DOS std::vector<Message> de 112 bytes (REA sub_1400C5C00:
     // los dos bucles de recorte dividen por 112LL y limitan a 0x1E / 0xA).
@@ -46,9 +58,18 @@ namespace chain
 
 namespace options
 {
+    // Options::save/load emits this byte as `bobView`; it is the native
+    // Options::viewBobbing flag in this build. The next byte (+0xD1) is
+    // limitFramerate.
+    constexpr uintptr_t ViewBobbing = 0xD0;
+    // Options::load/save maps `limitFramerate` to this byte in build
+    // 0.15.10.0 (IDA/cURL: sub_140420970 reads a2 + 0xD1).
+    constexpr uintptr_t LimitFramerate = 0xD1;
     // Options::load/save map this 32-bit field to the `game_thirdperson`
     // setting. Values 0/1/2 are the native perspective modes.
     constexpr uintptr_t Perspective = 0x148;
+    // Options::fov() reads this generic option field in the active build.
+    constexpr uintptr_t FieldOfView = 0x1A4;
     constexpr int FirstPerson = 0;
     constexpr int ThirdPersonBack = 1;
     constexpr int ThirdPersonFront = 2;
@@ -134,6 +155,9 @@ namespace render
 {
     // Global MatrixStack usada por el item renderer (xmmword_140FDD850).
     constexpr uintptr_t MatrixStack = 0xFDD850;
+    // Camera pipeline matrix stack pointer: sub_140313760 reads
+    // qword_140FDD878 and passes (value - 0x40) to sub_140313E80.
+    constexpr uintptr_t CameraMatrixStackGlobal = 0xFDD878;
 }
 
 }

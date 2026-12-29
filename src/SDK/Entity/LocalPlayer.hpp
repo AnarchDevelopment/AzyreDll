@@ -38,6 +38,23 @@ public:
         return mem::read<int>(addr + off::player::TicksUsingItem) > 0;
     }
 
+    int ticksUsingItem() const
+    {
+        if (!addr || !mem::isReadable(addr + off::player::TicksUsingItem,
+                                      sizeof(int)))
+            return 0;
+        return mem::read<int>(addr + off::player::TicksUsingItem);
+    }
+
+    bool setTicksUsingItem(int ticks) const
+    {
+        if (!addr || !mem::isReadable(addr + off::player::TicksUsingItem,
+                                      sizeof(int)))
+            return false;
+        return mem::rawWrite(addr + off::player::TicksUsingItem, &ticks,
+                             sizeof(ticks));
+    }
+
     uintptr_t heldItemAddr() const
     {
         Inventory inv = inventory();

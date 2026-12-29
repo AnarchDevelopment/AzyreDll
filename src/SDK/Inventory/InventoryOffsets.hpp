@@ -26,6 +26,9 @@ namespace item
     // Item::mLegacyId. The ItemStack network serializer sub_1403960E0 reads
     // a signed short from Item* + 0x36 before serializing its numeric ID.
     constexpr uintptr_t LegacyId = 0x36;
+    // Item::getUseDuration() data consumed by FoodItem::use. Confirmed in
+    // sub_140544E10 (Item + 0x60).
+    constexpr uintptr_t UseDuration = 0x60;
     constexpr int MagicValue = 0x10040;
 }
 

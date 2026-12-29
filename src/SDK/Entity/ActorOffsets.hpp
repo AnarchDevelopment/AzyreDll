@@ -14,6 +14,16 @@ namespace player
     constexpr uintptr_t PosTrueX = 0x0C;
     constexpr uintptr_t PosTrueY = 0x10;
     constexpr uintptr_t PosTrueZ = 0x14;
+    // Previous tick position used by the native player renderer for
+    // prev->current interpolation. Confirmed by movement dumps in this build.
+    constexpr uintptr_t PrevPosX = 0x18;
+    constexpr uintptr_t PrevPosY = 0x1C;
+    constexpr uintptr_t PrevPosZ = 0x20;
+    // CameraBuildView's render interpolation uses this second previous-position
+    // copy for the local camera (current mPosition - these fields).
+    constexpr uintptr_t CameraPrevPosX = 0x24;
+    constexpr uintptr_t CameraPrevPosY = 0x28;
+    constexpr uintptr_t CameraPrevPosZ = 0x2C;
     // AABB del actor: min en 0xB4 (lo que leiamos como "pos"), max en 0xC0.
     // setPos: halfW = *(0xD0)*0.5; ymin = pos.y - 0xE4 + 0xEC; ymax = ymin + 0xD4.
     constexpr uintptr_t AabbMinX = 0xB4;
@@ -27,6 +37,12 @@ namespace player
     constexpr uintptr_t AabbHeight = 0xD4;
     constexpr uintptr_t AabbYAdjA = 0xE4;
     constexpr uintptr_t AabbYAdjB = 0xEC;
+    // CameraBuildView calls the actor virtual at vtable +0x1F0. In the
+    // current build this is the crouch/sneak predicate. The overlay camera
+    // uses the corresponding -0.125 block drop so world elements move up on
+    // screen when the player becomes shorter.
+    constexpr uintptr_t IsSneakingVtableOffset = 0x1F0;
+    constexpr float CameraCrouchDrop = 0.125f;
     // Target de red ("moveTo", slot 15 = sub_1404D4FB0): pos + rot + flags.
     // DECOMPILADO — el layout REAL de moveTo es:
     //   *(float*)(a1 + 0xD08..0xD10) = a2 (Vec3 pos, 3 floats)
@@ -60,6 +76,10 @@ namespace player
     // lee +0x3C/+0x40).
     constexpr uintptr_t RenderPitch = 0x44;
     constexpr uintptr_t RenderYaw = 0x48;
+    // CameraBuildView interpolates camera pitch/yaw from +0x3C/+0x40 against
+    // these render-frame values using its partial-tick/renderAlpha argument.
+    constexpr uintptr_t CameraPrevPitch = 0x44;
+    constexpr uintptr_t CameraPrevYaw = 0x48;
 
     // BodyRot from Actor serialization; both values set to the same angle
     // move the local player's body in the in-game test.
@@ -72,6 +92,10 @@ namespace player
     constexpr uintptr_t HeadYawPreviousField = 0x21C;
     // Fields consumed by the native hurt overlay renderer (sub_140322CF0).
     constexpr uintptr_t HurtRenderTime = 0x224;
+    // Camera hurt animation: remaining timer, duration and direction/impact.
+    // Confirmed in sub_140313CB0 before the three MatrixStack rotations.
+    constexpr uintptr_t HurtDuration = 0x228;
+    constexpr uintptr_t HurtDirection = 0x22C;
     constexpr uintptr_t HurtOverlayColor = 0x1C0;
     constexpr uintptr_t DeathRenderTime = 0x234;
 

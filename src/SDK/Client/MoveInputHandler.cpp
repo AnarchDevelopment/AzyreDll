@@ -22,6 +22,8 @@ std::atomic<float> g_yawOffsetDegrees{0.0f};
 std::atomic<float> g_noSlowMultiplier{1.0f};
 std::atomic<bool> g_yawHookRequested{false};
 std::atomic<bool> g_noSlowHookRequested{false};
+std::atomic<bool> g_omniSprintHookRequested{false};
+std::atomic<bool> g_omniSprintEnabled{false};
 
 __int64 __fastcall movementUpdateDetour(void* self, void* actor);
 
@@ -48,7 +50,8 @@ bool ensureMovementHook()
 void releaseMovementHookIfUnused()
 {
     if (g_yawHookRequested.load(std::memory_order_acquire) ||
-        g_noSlowHookRequested.load(std::memory_order_acquire))
+        g_noSlowHookRequested.load(std::memory_order_acquire) ||
+        g_omniSprintHookRequested.load(std::memory_order_acquire))
         return;
     if (!g_updateTarget)
         return;
@@ -95,6 +98,23 @@ __int64 __fastcall movementUpdateDetour(void* self, void* actor)
     outZ *= multiplier;
     mem::write<float>(input + off::input::MoveVectorX, outX);
     mem::write<float>(input + off::input::MoveVectorZ, outZ);
+
+    // IDA: sub_140225B30 clears +0x47 at entry and sets it only after the
+    // vanilla forward-direction test. This is the final sprint result read by
+    // the local-player movement path. OmniSprint changes that result after the
+    // native routine, so the rest of the game's sprint checks remain intact.
+    if (g_omniSprintEnabled.load(std::memory_order_relaxed) &&
+        (std::abs(outX) > 0.001f || std::abs(outZ) > 0.001f) &&
+        mem::isReadable(input + 0x47, 1) &&
+        mem::isReadable(input + 0x62, 1) &&
+        mem::isReadable(input + 0x98, 1) &&
+        mem::isReadable(input + 0x81, 1) &&
+        mem::read<unsigned char>(input + 0x62) == 0 &&
+        mem::read<unsigned char>(input + 0x98) == 0 &&
+        mem::read<unsigned char>(input + 0x81) == 0)
+    {
+        mem::write<unsigned char>(input + 0x47, 1);
+    }
     return result;
 }
 }
@@ -138,6 +158,24 @@ void MoveInputHandler::uninstallNoSlowHook()
 {
     setNoSlowMovementMultiplier(1.0f);
     g_noSlowHookRequested.store(false, std::memory_order_release);
+    releaseMovementHookIfUnused();
+}
+
+bool MoveInputHandler::installOmniSprintHook()
+{
+    g_omniSprintHookRequested.store(true, std::memory_order_release);
+    return ensureMovementHook();
+}
+
+void MoveInputHandler::setOmniSprintEnabled(bool enabled)
+{
+    g_omniSprintEnabled.store(enabled, std::memory_order_release);
+}
+
+void MoveInputHandler::uninstallOmniSprintHook()
+{
+    setOmniSprintEnabled(false);
+    g_omniSprintHookRequested.store(false, std::memory_order_release);
     releaseMovementHookIfUnused();
 }
 

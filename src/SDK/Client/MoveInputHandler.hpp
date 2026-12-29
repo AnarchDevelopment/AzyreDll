@@ -59,6 +59,12 @@ public:
     static void setNoSlowMovementMultiplier(float multiplier);
     static void uninstallNoSlowHook();
 
+    // OmniSprint consumes the native sprint result after the input update has
+    // evaluated its forward-direction gate.
+    static bool installOmniSprintHook();
+    static void setOmniSprintEnabled(bool enabled);
+    static void uninstallOmniSprintHook();
+
 private:
     uintptr_t addr = 0;
 };

@@ -123,6 +123,42 @@ public:
         setVelocity({});
     }
 
+    // Starts the native consumable-use state from an ItemStack copy. The
+    // native routine destroys the temporary stack itself, so the source stack
+    // owned by the inventory is never passed directly to it.
+    bool startUsingItem(uintptr_t stackAddress, int duration) const
+    {
+        if (!addr || !stackAddress || duration <= 0)
+            return false;
+
+        const uintptr_t copyAddress = mem::resolve(off::fn::ItemStackCopy);
+        const uintptr_t startAddress = mem::resolve(off::fn::ActorStartUsingItem);
+        if (!copyAddress || !startAddress)
+            return false;
+
+        alignas(16) unsigned char stackCopy[0x28] = {};
+        bool copied = false;
+        __try
+        {
+            using ItemStackCopyFn = void*(__fastcall*)(void*, void*);
+            copied = reinterpret_cast<ItemStackCopyFn>(copyAddress)(
+                         stackCopy, reinterpret_cast<void*>(stackAddress)) == stackCopy;
+            if (!copied)
+                return false;
+
+            using StartUsingItemFn = void(__fastcall*)(void*, void*, int);
+            reinterpret_cast<StartUsingItemFn>(startAddress)(
+                reinterpret_cast<void*>(addr), stackCopy, duration);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return false;
+        }
+
+        return mem::isReadable(addr + off::player::TicksUsingItem, sizeof(int)) &&
+               mem::read<int>(addr + off::player::TicksUsingItem) > 0;
+    }
+
     std::string name() const
     {
         uintptr_t nameAddr = addr + off::player::Name;
@@ -177,6 +213,36 @@ public:
 
     bool onGround() const { return mem::read<uint8_t>(addr + off::player::OnGround) != 0; }
     void setOnGround(bool v) { mem::write<uint8_t>(addr + off::player::OnGround, v ? 1 : 0); }
+
+    // Native CameraBuildView uses this virtual predicate for the crouched
+    // camera branch. Keep the call guarded because the actor can disappear
+    // between the render and Present hooks.
+    bool isSneakingNative() const
+    {
+        if (!addr || !mem::isReadable(addr, sizeof(uintptr_t)))
+            return false;
+
+        const uintptr_t table = mem::read<uintptr_t>(addr);
+        const uintptr_t slot = table + off::player::IsSneakingVtableOffset;
+        if (!table || !mem::isReadable(slot, sizeof(uintptr_t)))
+            return false;
+
+        using IsSneakingFn = bool(__fastcall*)(uintptr_t);
+        const IsSneakingFn fn = mem::read<IsSneakingFn>(slot);
+        if (!fn || !mem::isReadable(reinterpret_cast<uintptr_t>(fn), 1))
+            return false;
+
+        bool result = false;
+        __try
+        {
+            result = fn(addr);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            result = false;
+        }
+        return result;
+    }
 
     bool isHurt() const { return mem::read<uint8_t>(addr + off::player::IsHurt) != 0; }
     int hurtTime() const { return (int)mem::read<uint8_t>(addr + off::player::HurtTime); }
