@@ -190,6 +190,19 @@ static bool sehEnableModule(Module* m, const nlohmann::json& e)
     }
 }
 
+static const nlohmann::json* moduleConfigEntry(const nlohmann::json& root, const Module* m)
+{
+    if (root.contains(m->name()))
+        return &root[m->name()];
+
+    // Preserve existing profiles after the AutoSprint -> Sprint rename. New
+    // saves are emitted under the current module name by captureAllModules().
+    if (m->name() == "Sprint" && root.contains("AutoSprint"))
+        return &root["AutoSprint"];
+
+    return nullptr;
+}
+
 static size_t applyAllModules(const nlohmann::json& root)
 {
     ModuleManager& mgr = ModuleManager::get();
@@ -199,20 +212,20 @@ static size_t applyAllModules(const nlohmann::json& root)
     // PASADA 1: settings de todos (aislado por modulo)
     for (auto& m : mgr.all())
     {
-        if (!root.contains(m->name()))
+        const nlohmann::json* entry = moduleConfigEntry(root, m.get());
+        if (!entry)
             continue;
-        const auto& e = root[m->name()];
-        if (sehLoadModuleSettings(m.get(), e))
+        if (sehLoadModuleSettings(m.get(), *entry))
             ++applied;
     }
 
     // PASADA 2: habilitar (aislado por modulo)
     for (auto& m : mgr.all())
     {
-        if (!root.contains(m->name()))
+        const nlohmann::json* entry = moduleConfigEntry(root, m.get());
+        if (!entry)
             continue;
-        const auto& e = root[m->name()];
-        sehEnableModule(m.get(), e);
+        sehEnableModule(m.get(), *entry);
     }
 
     mgr.setQuiet(false);

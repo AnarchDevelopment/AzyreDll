@@ -155,7 +155,7 @@ Each module lives in its own folder, implements a shared `Module` interface, and
 | Module | Description |
 |--------|-------------|
 | **AntiVoid** | Pushes you back before falling into the void |
-| **AutoSprint** | Automatically sprints |
+| **Sprint** | Automatic vanilla or omnidirectional sprint |
 | **Flight** | Multi-mode flight (Motion / Pregame / Jump) |
 | **Glide** | Reduces fall speed |
 | **HighJump** | Increases jump height |
