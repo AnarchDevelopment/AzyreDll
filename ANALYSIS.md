@@ -701,7 +701,7 @@ times of 7.22 ms vs 0.76 ms for the isolated Rise passes. This uses an
 offscreen pattern and a completion event per batch. It excludes the game,
 MotionBlur and Present. Verify the actual FPS in the same world and view.
 
-### Max FPS and click timing
+### Click timing and native input
 
 In the 10:50:21–10:50:31 interval, the previous build reported 1186
 submissions, including 587 extra frames. The following ten seconds had
@@ -711,16 +711,64 @@ Ten-second totals cannot identify a single delayed click.
 With UnlockFPS active, hidden-cursor gameplay skips UI pointer hit testing
 and ImGui button events. The SDK still samples mouse buttons, configured
 binds, held keys and movement keys every frame. Native input is unchanged.
-The Max FPS setting defaults on. It suspends backdrop and temporal blur
-in gameplay, preserves their configuration and resumes effects in menus.
 The XAML scheduler can start a borderline frame with at most 2 ms of
 predicted overrun, backing off after a missed callback. A slow frame may
 take longer than predicted.
 
-Compare `[UnlockFPS] gameplay=click` and `gameplay=other` for the same scene.
+Compare `gameplay=click` with `gameplay=other` on primary frames and
+`extra-click` with `extra-other` separately.
 The mean and peak fields are intervals between successful presentations.
 The overlay field measures CPU time inside Azyre. A click sample indicates
 a press observed since the previous poll, not an exact input latency.
 Multiple presses in one interval are counted as a single affected frame.
 Run `tests/FrameReads.cpp` under /O2 to check held-button transitions and
 rapid presses. `tests/FrameStats.cpp` covers frame scheduling and recovery.
+
+Read-only IDA disassembly via curl on 2026-12-29 showed the following.
+
+* 0x1406BCA23 drains sub_1406BCBB0 until false before calling the WinRT
+  device poll at 0x1403EF4A0. The queue forwards mouse items at 0x1406BCDAA
+  to 0x140780AF0. 0x1403ED2B0 supplies relative movement.
+* 0x1400491D4 invokes 0x140781DB0 before the client tick. Its input sources
+  use slots 3 and 4. Mouse source 0x14078B1F0 maps button edges at
+  0x14078B4D1 and relative motion at 0x14078B416. 0x14078B510 clears
+  the queue. This does not prove duplicate deltas or a sensitivity formula.
+* UnlockFPS now leaves configured effects active. Only extra gameplay
+  frames with a confirmed empty drain and no earlier event in that frame
+  can skip polling and dispatch. The native tick still runs. On controller
+  this can limit polling to the primary cadence. Check inputReuse at startup,
+  then compare inputReused and yawChangedOnReuse over 1024 extra frames.
+  Yaw may also change from server corrections or other modules.
+* The 11:02:58 sample mixed primary and extra frames. The 9.56 ms click
+  and 4.34 ms other means include dispatcher gaps. Use the split counters
+  above for future tests. Check identical mouse sweeps with Extra XAML
+  frames on and off, including while alternating quick button presses.
+
+### FPS-dependent mouse compensation and fog
+
+Read-only IDA disassembly and byte checks through curl against 0.15.10.0.
+
+* The string ctrl_sensitivity at 0x140B32958 initializes the key at
+  0x140FD1758. The save path reads Options+0xBC at 0x140251B78.
+  Load writes it at 0x140250850 and calls 0x140254570, which computes
+  gain = 0.3 + 0.42 * pow(1.1 * slider, 1.3) at +0xC0.
+* UnlockFPS leaves both values intact. During native input dispatch it
+  scales relative mouse events at 0x140789410 only for axis 1 coming
+  from 0x14078B416. The effective gain is multiplied by min(1, 60/FPS).
+  This is an empirical compensation policy, not a proven engine law.
+  Verify a fixed physical sweep with the same slider and DPI at 60, 120
+  and 180 FPS. The log reports mouseScale and the original gain.
+* 0x14079C1A0 initializes PerFrameConstants at +0x228. 0x14079ED23
+  binds FOG_CONTROL at +0x28 within it. 0x140304960 computes normalized
+  distances at renderer+0x2424 and +0x2428, copied via +0x250 at
+  0x14030B0BD. NoRender optionally replaces that pair with 2 and 3 after
+  calculation, outside the usual visible range. The next native calculation
+  restores it when the setting is off. Test surface fog at chunk boundaries.
+
+MouseResponse now uses successful present counts over >=160 ms windows
+and a 0.7 s exponential filter, independent of FPSHud. The 60/FPS ratio
+is a target. During movement, ordinary fluctuations leave the applied
+factor locked until 150 ms of idle. Large changes (22% error) transition
+gradually and converge to within 0.8%. Only the multiplier is filtered,
+never the raw mouse deltas. FrameStats tests cover alternating 120/240
+FPS, sustained 60 and 240 FPS, and resuming after a pause.
