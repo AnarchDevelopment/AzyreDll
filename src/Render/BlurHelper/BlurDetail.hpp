@@ -32,7 +32,7 @@ struct BlurTex
 extern BlurTex g_btHalf;     // 1/2 de pantalla
 extern BlurTex g_btQuarter;  // 1/4
 extern BlurTex g_btSmall;    // 1/8
-extern BlurTex g_btTiny;     // 1/16
+extern BlurTex g_btHudRise;  // 1/4, filtered Rise HUD background
 extern BlurTex g_btGaussA;   // ping-pong gaussiano a 1/16
 extern BlurTex g_btGaussB;   // resultado final del blur
 extern BlurTex g_btRiseA;    // pase Rise a resolución completa

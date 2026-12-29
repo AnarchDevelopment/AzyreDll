@@ -7,7 +7,7 @@ namespace mc::blur::detail {
 BlurTex g_btHalf;
 BlurTex g_btQuarter;
 BlurTex g_btSmall;
-BlurTex g_btTiny;
+BlurTex g_btHudRise;
 BlurTex g_btGaussA;
 BlurTex g_btGaussB;
 BlurTex g_btRiseA;
@@ -103,7 +103,7 @@ void release()
     releaseBlurTex(g_btHalf);
     releaseBlurTex(g_btQuarter);
     releaseBlurTex(g_btSmall);
-    releaseBlurTex(g_btTiny);
+    releaseBlurTex(g_btHudRise);
     releaseBlurTex(g_btGaussA);
     releaseBlurTex(g_btGaussB);
     releaseBlurTex(g_btRiseA);
@@ -125,13 +125,11 @@ bool ensure()
     UINT hQuarter = (UINT)std::max(1.0f, g_displayH * 0.25f);
     UINT wSmall = (UINT)std::max(1.0f, g_displayW * 0.125f);
     UINT hSmall = (UINT)std::max(1.0f, g_displayH * 0.125f);
-    UINT wTiny = (UINT)std::max(1.0f, g_displayW * 0.0625f);
-    UINT hTiny = (UINT)std::max(1.0f, g_displayH * 0.0625f);
 
     if (g_btHalf.tex && g_btHalf.w == wHalf && g_btHalf.h == hHalf &&
         g_btQuarter.tex && g_btQuarter.w == wQuarter && g_btQuarter.h == hQuarter &&
         g_btSmall.tex && g_btSmall.w == wSmall && g_btSmall.h == hSmall &&
-        g_btTiny.tex && g_btTiny.w == wTiny && g_btTiny.h == hTiny &&
+        g_btHudRise.tex && g_btHudRise.w == wQuarter && g_btHudRise.h == hQuarter &&
         g_btGaussA.tex && g_btGaussB.tex &&
         g_btRiseA.tex && g_btRiseA.w == (UINT)g_displayW && g_btRiseA.h == (UINT)g_displayH &&
         g_btRiseB.tex && g_btRiseB.w == (UINT)g_displayW && g_btRiseB.h == (UINT)g_displayH &&
@@ -158,11 +156,11 @@ bool ensure()
     if (fmt == DXGI_FORMAT_UNKNOWN)
         fmt = DXGI_FORMAT_B8G8R8A8_UNORM;
 
-    BlurTex* targets[8] = {&g_btHalf, &g_btQuarter, &g_btSmall, &g_btTiny,
+    BlurTex* targets[8] = {&g_btHalf, &g_btQuarter, &g_btSmall, &g_btHudRise,
                            &g_btGaussA, &g_btGaussB, &g_btRiseA, &g_btRiseB};
-    const UINT ws[8] = {wHalf, wQuarter, wSmall, wTiny, wSmall, wSmall,
+    const UINT ws[8] = {wHalf, wQuarter, wSmall, wQuarter, wSmall, wSmall,
                         (UINT)g_displayW, (UINT)g_displayW};
-    const UINT hs[8] = {hHalf, hQuarter, hSmall, hTiny, hSmall, hSmall,
+    const UINT hs[8] = {hHalf, hQuarter, hSmall, hQuarter, hSmall, hSmall,
                         (UINT)g_displayH, (UINT)g_displayH};
 
     for (int i = 0; i < 8; ++i)

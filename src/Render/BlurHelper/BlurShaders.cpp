@@ -353,7 +353,7 @@ struct VSOut
     float4 pos : SV_Position;
     float2 uv : TEXCOORD0;
 };
-float4 PSMotionBlur(VSOut input) : SV_Target
+float4 motionColor(VSOut input)
 {
     float3 cur = currentTex.Sample(srcSamp, input.uv).rgb;
     float weight = MotionBlurParams.x;
@@ -382,6 +382,12 @@ float4 PSMotionBlur(VSOut input) : SV_Target
         weight *= lerp(1.0f, 0.20f, smoothstep(0.12f, 0.70f, change));
     }
     return float4(lerp(cur, prev, weight), 1.0f);
+}
+// Target 1 is bound only for a compatible, independent backbuffer.
+void PSMotionBlur(VSOut input, out float4 history : SV_Target0, out float4 display : SV_Target1)
+{
+    history = motionColor(input);
+    display = history;
 }
 )";
 

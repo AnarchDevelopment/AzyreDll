@@ -1,8 +1,12 @@
 #include "Render/DX11.hpp"
+#include "Render/FrameStats.hpp"
+#include "Render/FramePacing.hpp"
+#include "Render/OverlayTiming.hpp"
 #include "Features/ReplayCapture.hpp"
 
 #include "Config/Config.hpp"
 #include "Framework/Hook.hpp"
+#include "Framework/FrameReads.hpp"
 #include "Framework/Log.hpp"
 #include "Framework/stb_image.h"
 #include "Features/ECS/ECS.hpp"
@@ -14,6 +18,7 @@
 #include "SDK/UI/MainMenuActions.hpp"
 #include "GUI/Theme.hpp"
 #include "Input/InputSystem.hpp"
+#include "Input/KeySnapshot.hpp"
 #include "Modules/ModuleManager.hpp"
 #include "Modules/impl/Interface/Interface.hpp"
 #include "Render/BlurHelper/BlurHelper.hpp"
@@ -32,6 +37,7 @@
 #include <d3dcompiler.h>
 #include <dxgi.h>
 #include <dxgi1_2.h>
+#include <dxgi1_3.h>
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <imgui_impl_dx11.h>
@@ -217,6 +223,8 @@ static void LoadAllFonts(ImFontAtlas* fonts)
     MC_LOG("[Font] Atlas: %zu fonts loaded", fonts->Fonts.size());
 }
 typedef HRESULT(__stdcall* PresentFunc)(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT Flags);
+typedef HRESULT(__stdcall* Present1Func)(IDXGISwapChain1* pSwapChain, UINT SyncInterval, UINT Flags,
+                                         const DXGI_PRESENT_PARAMETERS* pPresentParameters);
 typedef HRESULT(__stdcall* ResizeBuffersFunc)(IDXGISwapChain* pSwapChain, UINT BufferCount, UINT Width, UINT Height,
                                               DXGI_FORMAT NewFormat, UINT SwapChainFlags);
 
@@ -227,10 +235,12 @@ void* d3dDevice() { return g_pd3dDevice; }
 void* d3dContext() { return g_pd3dDeviceContext; }
 static IDXGISwapChain* g_pSwapChain = nullptr;
 static ID3D11RenderTargetView* g_mainRenderTargetView = nullptr;
+static D3D11_TEXTURE2D_DESC g_backBufferDesc{};
 static ID3D11RenderTargetView* g_originalRenderTargetView = nullptr;
 static ID3D11DepthStencilView* g_originalDepthStencilView = nullptr;
 static bool g_Initialized = false;
 static PresentFunc oPresent = nullptr;
+static Present1Func oPresent1 = nullptr;
 static ResizeBuffersFunc oResizeBuffers = nullptr;
 static void** g_pSwapChainVTable = nullptr;
 static HWND g_Hwnd = nullptr;
@@ -238,6 +248,15 @@ static float g_DisplayWidth = 0;
 static float g_DisplayHeight = 0;
 static ID3D11ShaderResourceView* g_startupGlowSrv = nullptr;
 static bool g_startupGlowAttempted = false;
+static void** g_present1VTable = nullptr;
+static thread_local FrameMeter g_frames;
+static thread_local uint64_t g_presented = 0;
+static thread_local bool g_inPresent = false;
+static OverlayTiming g_overlayTiming;
+
+float presentedFps() { return g_frames.fps; }
+uint64_t presentedFrames() { return g_presented; }
+bool present1Installed() { return g_present1VTable != nullptr; }
 
 static void createStartupGlow()
 {
@@ -537,12 +556,12 @@ bool unlockFps() { return g_unlockFps.load(std::memory_order_relaxed); }
 void setAllowTearing(bool v) { g_allowTearing.store(v, std::memory_order_relaxed); }
 bool allowTearing() { return g_allowTearing.load(std::memory_order_relaxed); }
 
-float swapchainRefreshHz()
+static float swapchainRefreshHzFor(IDXGISwapChain* swapChain)
 {
-    if (!g_pSwapChain)
+    if (!swapChain)
         return 0.0f;
     DXGI_SWAP_CHAIN_DESC desc{};
-    if (FAILED(g_pSwapChain->GetDesc(&desc)))
+    if (FAILED(swapChain->GetDesc(&desc)))
         return 0.0f;
     if (desc.BufferDesc.RefreshRate.Denominator == 0)
         return 0.0f;
@@ -555,14 +574,37 @@ float swapchainRefreshHz()
     return hz;
 }
 
-bool swapchainTearingSupported()
+static bool swapchainTearingSupportedFor(IDXGISwapChain* swapChain)
 {
-    if (!g_pSwapChain)
+    if (!swapChain)
         return false;
     DXGI_SWAP_CHAIN_DESC desc{};
-    if (FAILED(g_pSwapChain->GetDesc(&desc)))
+    if (FAILED(swapChain->GetDesc(&desc)))
         return false;
-    return (desc.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0;
+    return desc.Windowed && (desc.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0;
+}
+
+float swapchainRefreshHz()
+{
+    return swapchainRefreshHzFor(g_pSwapChain);
+}
+
+bool swapchainTearingSupported()
+{
+    return swapchainTearingSupportedFor(g_pSwapChain);
+}
+
+// The game can use either entry point. Keep its queue depth and never
+// manufacture a successful Present when the compositor refuses a frame.
+static void applyPresentPolicy(IDXGISwapChain* chain, UINT& sync, UINT& flags)
+{
+    if (!unlockFps())
+        return;
+    sync = 0;
+    if (allowTearing() && swapchainTearingSupportedFor(chain))
+        flags |= DXGI_PRESENT_ALLOW_TEARING;
+    else
+        flags &= ~DXGI_PRESENT_ALLOW_TEARING;
 }
 
 static void CreateRenderTarget(IDXGISwapChain* pSwapChain)
@@ -583,6 +625,7 @@ static void CreateRenderTarget(IDXGISwapChain* pSwapChain)
         return;
     }
 
+    pBackBuffer->GetDesc(&g_backBufferDesc);
     hr = g_pd3dDevice->CreateRenderTargetView(pBackBuffer, nullptr, &g_mainRenderTargetView);
     pBackBuffer->Release();
 
@@ -734,6 +777,11 @@ static void presentBody(IDXGISwapChain* pSwapChain)
 
         g_pd3dDeviceContext->OMGetRenderTargets(1, &g_originalRenderTargetView, &g_originalDepthStencilView);
 
+        // There is no Win32 backend in this UWP build to advance ImGui's clock.
+        static FrameMeter::Clock::time_point previousFrame{};
+        const auto frameStart = FrameMeter::Clock::now();
+        ImGui::GetIO().DeltaTime = FrameMeter::delta(previousFrame, frameStart);
+        previousFrame = frameStart;
         ImGui_ImplDX11_NewFrame();
         ImGui::NewFrame();
 
@@ -826,6 +874,14 @@ static void presentBody(IDXGISwapChain* pSwapChain)
             // sin tocar el swap chain ni escribir el backbuffer, y sin
             // reclamar el RT de la UI como backbuffer del juego.
             bool gameScreen = gameScreenOpen();
+            if (unlockFps())
+            {
+                const char* screen = menu::uiOwnsInput() ? "client" : gameScreen ? "game-ui" :
+                                     Game::get().localFound() ? "world" : "menu";
+                g_overlayTiming.begin(g_pd3dDevice, g_pd3dDeviceContext, screen,
+                                      pacing::isExtraFrame(), pacing::optimizeHudBlur(),
+                                      blur::motionBlurEnabled());
+            }
             if (!gameScreen)
                 mc::blur::identifyGameBbRTV(g_originalRenderTargetView);
 
@@ -847,7 +903,11 @@ static void presentBody(IDXGISwapChain* pSwapChain)
                     mc::blur::hasAcrylic() || mc::blur::fullRateRequested() ||
                     nowMs - lastPassMs >= 33ull)
                 {
-                    mc::blur::runPass(g_originalRenderTargetView, !gameScreen);
+                    const bool compatible = !gameScreen && g_backBufferDesc.SampleDesc.Count == 1 &&
+                        g_backBufferDesc.ArraySize == 1 && g_backBufferDesc.Width == g_DisplayWidth &&
+                        g_backBufferDesc.Height == g_DisplayHeight;
+                    mc::blur::runPass(g_originalRenderTargetView, !gameScreen,
+                                      compatible ? g_mainRenderTargetView : nullptr);
                     lastPassMs = nowMs;
                 }
             }
@@ -855,6 +915,8 @@ static void presentBody(IDXGISwapChain* pSwapChain)
             {
                 mc::blur::clearRing();
             }
+
+        g_overlayTiming.effectsDone(g_pd3dDeviceContext);
 
         // Con el proxy activo el juego nunca dibujo en el backbuffer real:
         // volcar el frame capturado antes de renderizar el overlay.
@@ -875,7 +937,7 @@ static void presentBody(IDXGISwapChain* pSwapChain)
         // completamente inerte (ni init ni begin/end) para no interferir con el
         // device del juego. La init es lazy: la primera vez que se usa.
 #ifdef _MSC_VER
-        bool d2dActive = (mc::gui::blurMode() == 1);
+        bool d2dActive = (mc::gui::blurMode() == 1) && !pacing::skipGameplayBlur();
         if (d2dActive)
         {
             static bool s_d2dInited = false;
@@ -898,6 +960,7 @@ static void presentBody(IDXGISwapChain* pSwapChain)
         if (d2dActive)
             D2D::endRender();
 #endif
+        g_overlayTiming.finish(g_pd3dDeviceContext, true);
 
         if (g_originalRenderTargetView)
         {
@@ -931,7 +994,7 @@ static int resizeGuardFilter(EXCEPTION_POINTERS* ep)
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
-static HRESULT __stdcall HookedPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT Flags)
+static void renderOverlay(IDXGISwapChain* pSwapChain)
 {
     __try
     {
@@ -942,6 +1005,7 @@ static HRESULT __stdcall HookedPresent(IDXGISwapChain* pSwapChain, UINT SyncInte
     }
     __except (presentGuardFilter(GetExceptionInformation()))
     {
+        g_overlayTiming.finish(g_pd3dDeviceContext, false);
         // Dejar a ImGui en estado coherente: la falta pudo ocurrir entre
         // NewFrame y EndFrame y el proximo frame debe poder arrancar.
         __try
@@ -956,21 +1020,126 @@ static HRESULT __stdcall HookedPresent(IDXGISwapChain* pSwapChain, UINT SyncInte
             g_overlayDead = true;
         }
     }
+}
 
-    // Unlock FPS: SyncInterval=0 salta el vsync/cap del compositor. Si el
-    // swapchain soporta tearing, la bandera evita que el compositor vuelva
-    // a encolar el frame (DXGI_PRESENT_ALLOW_TEARING requiere que el
-    // swapchain se haya creado con ALLOW_TEARING).
-    UINT sync = SyncInterval;
-    UINT flags = Flags;
-    if (g_unlockFps.load(std::memory_order_relaxed))
+struct GameplayTiming
+{
+    unsigned count = 0;
+    double frame = 0, peak = 0, overlay = 0;
+
+    void add(double ms, double cpu)
     {
-        sync = 0;
-        if (g_allowTearing.load(std::memory_order_relaxed) && swapchainTearingSupported())
-            flags |= DXGI_PRESENT_ALLOW_TEARING;
+        ++count;
+        frame += ms;
+        peak = (std::max)(peak, ms);
+        overlay += cpu;
     }
 
-    return oPresent(pSwapChain, sync, flags);
+    void report(const char* group)
+    {
+        if (count)
+            MC_LOG("[UnlockFPS] gameplay=%s maxFPS=%d n=%u mean=%.2fms peak=%.2fms overlay=%.2fms",
+                   group, pacing::maxFps(), count, frame / count, peak, overlay / count);
+        *this = {};
+    }
+};
+
+template<class Present>
+static HRESULT presentFrame(IDXGISwapChain* chain, UINT sync, UINT flags,
+                            const char* api, Present original)
+{
+    // Some DXGI implementations forward one entry point to the other.
+    if (g_inPresent || (flags & DXGI_PRESENT_TEST))
+        return original(sync, flags);
+    struct Guard
+    {
+        Guard() { g_inPresent = true; }
+        ~Guard() { g_inPresent = false; }
+    } guard;
+
+    const bool changed = g_pSwapChain != chain;
+    if (changed)
+    {
+        g_pSwapChain = chain;
+        g_frames.reset();
+    }
+    const auto overlayStart = FrameMeter::Clock::now();
+    static thread_local uint64_t readHits = 0, readMisses = 0;
+    if (unlockFps())
+    {
+        mem::FrameReads reads;
+        renderOverlay(chain);
+        readHits += reads.hits;
+        readMisses += reads.misses;
+    }
+    else
+        renderOverlay(chain);
+
+    const UINT inputSync = sync, inputFlags = flags;
+    applyPresentPolicy(chain, sync, flags);
+    const auto presentStart = FrameMeter::Clock::now();
+    const HRESULT hr = original(sync, flags);
+    const auto now = FrameMeter::Clock::now();
+    const auto previous = g_frames.last;
+    if (hr == S_OK)
+    {
+        ++g_presented;
+        g_frames.sample(now);
+    }
+    else if (FAILED(hr) || hr == DXGI_STATUS_OCCLUDED)
+        g_frames.reset();
+
+    static thread_local bool wasEnabled = false;
+    static thread_local HRESULT lastResult = S_OK;
+    static thread_local auto nextReport = now;
+    static thread_local double overlayMs = 0, presentMs = 0;
+    static thread_local unsigned count = 0, extra = 0;
+    static thread_local GameplayTiming clicks, other;
+    const bool enabled = unlockFps();
+    if (enabled && hr == S_OK)
+    {
+        using Ms = std::chrono::duration<double, std::milli>;
+        const double cpu = Ms(presentStart - overlayStart).count();
+        overlayMs += cpu;
+        const auto& keys = input::frameKeys();
+        if (keys.gameplay && previous != FrameMeter::Clock::time_point{} &&
+            now - previous < std::chrono::seconds(1))
+            (keys.mousePress ? clicks : other).add(Ms(now - previous).count(), cpu);
+        presentMs += Ms(now - presentStart).count();
+        ++count;
+        extra += mc::pacing::isExtraFrame() ? 1u : 0u;
+    }
+    if (changed || enabled != wasEnabled || (hr != lastResult && FAILED(hr)) ||
+        (enabled && now >= nextReport))
+    {
+        MC_LOG("[UnlockFPS] %s active=%d sync=%u->%u flags=0x%X->0x%X hr=0x%08X fps=%.1f",
+               api, enabled, inputSync, sync, inputFlags, flags, (unsigned)hr, g_frames.fps);
+        if (count > 1)
+            MC_LOG("[UnlockFPS] samples=%u extra=%u overlay=%.2fms present=%.2fms pageHits/frame=%llu checks/frame=%llu",
+                   count, extra, overlayMs / count, presentMs / count, readHits / count, readMisses / count);
+        readHits = readMisses = 0;
+        clicks.report("click");
+        other.report("other");
+        count = extra = 0;
+        overlayMs = presentMs = 0;
+        wasEnabled = enabled;
+        lastResult = hr;
+        nextReport = now + std::chrono::seconds(10);
+    }
+    return hr;
+}
+
+static HRESULT __stdcall HookedPresent(IDXGISwapChain* chain, UINT sync, UINT flags)
+{
+    return presentFrame(chain, sync, flags, "Present",
+                        [=](UINT s, UINT f) { return oPresent(chain, s, f); });
+}
+
+static HRESULT __stdcall HookedPresent1(IDXGISwapChain1* chain, UINT sync, UINT flags,
+                                        const DXGI_PRESENT_PARAMETERS* parameters)
+{
+    return presentFrame(chain, sync, flags, "Present1",
+                        [=](UINT s, UINT f) { return oPresent1(chain, s, f, parameters); });
 }
 
 static HRESULT __stdcall HookedResizeBuffers(IDXGISwapChain* pSwapChain, UINT BufferCount, UINT Width, UINT Height,
@@ -1005,6 +1174,7 @@ static HRESULT __stdcall HookedResizeBuffers(IDXGISwapChain* pSwapChain, UINT Bu
     {
         if (g_Initialized && SUCCEEDED(hr))
         {
+            g_frames.reset();
             CreateRenderTarget(pSwapChain);
 
             if (g_pd3dDeviceContext)
@@ -1065,9 +1235,16 @@ bool install()
 
     void** pVTable = *(void***)pDummySwapChain;
     oPresent = (PresentFunc)pVTable[8];
+    IDXGISwapChain1* chain1 = nullptr;
+    if (SUCCEEDED(pDummySwapChain->QueryInterface(IID_PPV_ARGS(&chain1))))
+    {
+        g_present1VTable = *reinterpret_cast<void***>(chain1);
+        oPresent1 = reinterpret_cast<Present1Func>(g_present1VTable[kPresent1Slot]);
+    }
     oResizeBuffers = (ResizeBuffersFunc)pVTable[13];
 
     MC_LOG("[VTable] Original Present at: 0x%p", oPresent);
+    MC_LOG("[VTable] Original Present1 at: 0x%p", oPresent1);
     MC_LOG("[VTable] Original ResizeBuffers at: 0x%p", oResizeBuffers);
 
     g_pSwapChainVTable = pVTable;
@@ -1081,16 +1258,36 @@ bool install()
     pVTable[13] = (void*)HookedResizeBuffers;
     VirtualProtect(&pVTable[13], sizeof(void*), oldProtect, &oldProtect);
 
+    if (chain1)
+    {
+        auto slot = &g_present1VTable[kPresent1Slot];
+        if (oPresent1 && VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &oldProtect))
+        {
+            *slot = reinterpret_cast<void*>(HookedPresent1);
+            VirtualProtect(slot, sizeof(void*), oldProtect, &oldProtect);
+        }
+        else
+        {
+            g_present1VTable = nullptr;
+            MC_LOG_ERROR("[DX11] Cannot install Present1");
+        }
+        chain1->Release();
+    }
+
     pDummySwapChain->Release();
     pDummyDevice->Release();
     pDummyContext->Release();
 
+    mc::pacing::install();
     MC_LOG("[SUCCESS] VTable hooks installed successfully!");
     return true;
 }
 
 void shutdown()
 {
+    setUnlockFps(false);
+    mc::pacing::uninstall();
+    g_overlayTiming.release();
     mc::localcape::uninstall();
 
     // Texturas propias antes de soltar el device (sprites de efectos, etc).
@@ -1121,8 +1318,19 @@ void shutdown()
         VirtualProtect(&g_pSwapChainVTable[13], sizeof(void*), PAGE_READWRITE, &oldProtect);
         g_pSwapChainVTable[13] = (void*)oResizeBuffers;
         VirtualProtect(&g_pSwapChainVTable[13], sizeof(void*), oldProtect, &oldProtect);
+        if (g_present1VTable)
+        {
+            auto slot = &g_present1VTable[kPresent1Slot];
+            if (VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &oldProtect))
+            {
+                *slot = reinterpret_cast<void*>(oPresent1);
+                VirtualProtect(slot, sizeof(void*), oldProtect, &oldProtect);
+            }
+            g_present1VTable = nullptr;
+        }
         g_pSwapChainVTable = nullptr;
     }
+
 
     if (g_Initialized)
     {

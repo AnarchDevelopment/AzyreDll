@@ -10,10 +10,12 @@
 
 #include <chrono>
 #include <cmath>
+#include <utility>
 
 #include "GUI/Menu.hpp"
 #include "Modules/ModuleManager.hpp"
 #include "Modules/impl/Interface/Interface.hpp"
+#include "Render/FramePacing.hpp"
 
 namespace mc::blur {
 
@@ -31,6 +33,8 @@ namespace {
 
 bool g_broken = false;       // SEH desactivo el pase para siempre
 bool g_hasContent = false;   // gaussB tiene un blur valido del frame actual
+bool g_fastRise = false;
+bool g_suspended = false;
 bool g_debugCompositeRaw = false; // F11: componer la captura RAW sin blur
 MotionBlurMode g_mbMode = MotionBlurMode::Current;
 unsigned int g_mbV4Frames = 6;
@@ -50,7 +54,7 @@ struct AcrylicRect
 };
 std::vector<AcrylicRect> g_acrylic;
 
-void passBody(ID3D11RenderTargetView* boundRtv, bool allowWrites)
+void passBody(ID3D11RenderTargetView* boundRtv, bool allowWrites, ID3D11RenderTargetView* display)
 {
     if (!detail::g_context || !detail::g_swapChain)
         return;
@@ -60,10 +64,29 @@ void passBody(ID3D11RenderTargetView* boundRtv, bool allowWrites)
     static ULONGLONG s_logNoSrc = 0;
     static bool s_logPassOk = false;
 
+    // Reuse only the filtered HUD background from this refresh. The game,
+    // widget geometry, text and glass composition still render every frame.
+    static auto lastFilter = std::chrono::steady_clock::time_point{};
+    static int lastMode = -1;
+    const auto nowFilter = std::chrono::steady_clock::now();
+    const int mode = mc::gui::blurMode();
+    const bool menuOpen = mc::menu::visible() || mc::menu::animationAlpha() > 0.001f;
+    const bool optimize = mc::pacing::optimizeHudBlur() && !menuOpen && !g_debugCompositeRaw;
+    const bool fastRise = optimize && mode == 2;
+    const bool reuse = mc::pacing::isExtraFrame() && g_hasContent && !menuOpen &&
+                       (!g_mbEnabled || optimize) && fastRise == g_fastRise &&
+                       !rtwatch::enabled() && !g_debugCompositeRaw && mode == lastMode &&
+                       nowFilter - lastFilter < std::chrono::milliseconds(17);
+    // Motion blur needs a new source even when no HUD filtering is needed.
+    const bool captureFrame = !reuse || g_mbEnabled;
+    if (!captureFrame && (g_acrylic.empty() || mode == 2 || !allowWrites))
+        return;
     bool flip = false;
-    ID3D11ShaderResourceView* src = capture::find(boundRtv, &flip, allowWrites);
-    if (!src)
+    ID3D11ShaderResourceView* src = captureFrame ? capture::find(boundRtv, &flip, allowWrites) : nullptr;
+    if (captureFrame && !src)
     {
+        detail::g_mbHasHistory = false;
+        v4::reset();
         g_hasContent = false;
         BD_LOG_EVERY(s_logNoSrc, 2000,
                      "[Backdrop] No readable capture source (flip=%d) - dim fallback",
@@ -83,13 +106,15 @@ void passBody(ID3D11RenderTargetView* boundRtv, bool allowWrites)
     // completa ANTES de que se dibuje cualquier widget o HUD de ImGui.
     // Solo afecta al juego: cuando el menú está abierto se pausa y resetea.
     // ------------------------------------------------------------------
-    bool menuOpen = mc::menu::visible() || mc::menu::animationAlpha() > 0.001f;
-    if (g_mbEnabled && !menuOpen && detail::g_mbPrev.rtv && detail::g_mbSwap.rtv)
+    if (g_mbEnabled && allowWrites && !menuOpen && detail::g_mbPrev.rtv && detail::g_mbSwap.rtv)
     {
         UINT dispW = (UINT)detail::g_displayW;
         UINT dispH = (UINT)detail::g_displayH;
         float factor = std::clamp(g_mbStrength, 0.0f, 0.99f);
         const auto now = std::chrono::steady_clock::now();
+        // An SRV directly referencing the backbuffer cannot be sampled while
+        // it is also an output. Only the independent clone allows both writes.
+        auto* mirror = optimize && src == capture::persistentSrv() ? display : nullptr;
         bool outputReady = false;
         if (g_mbMode == MotionBlurMode::V4)
         {
@@ -98,7 +123,7 @@ void passBody(ID3D11RenderTargetView* boundRtv, bool allowWrites)
                 v4::reset();
             if (v4::capture(src, g_mbV4Frames))
             {
-                passes::motionBlur(src, detail::g_mbPrev.srv, detail::g_mbSwap.rtv,
+                passes::motionBlur(src, detail::g_mbPrev.srv, mirror ? mirror : detail::g_mbSwap.rtv,
                     dispW, dispH, factor, static_cast<int>(g_mbMode),
                     v4::view(), v4::count(), v4::oldest());
                 outputReady = true;
@@ -122,28 +147,38 @@ void passBody(ID3D11RenderTargetView* boundRtv, bool allowWrites)
             else
             {
                 passes::motionBlur(src, detail::g_mbPrev.srv, detail::g_mbSwap.rtv,
-                                   dispW, dispH, factor, static_cast<int>(g_mbMode));
-                detail::g_context->CopyResource(detail::g_mbPrev.tex, detail::g_mbSwap.tex);
+                                   dispW, dispH, factor, static_cast<int>(g_mbMode),
+                                   nullptr, 0, 0, mirror);
                 outputReady = true;
             }
         }
         g_mbLastFrame = now;
-        if (outputReady && allowWrites)
+        if (outputReady)
         {
-            ID3D11Texture2D* bb = nullptr;
-            if (SUCCEEDED(detail::g_swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)))
+            // Keep the rendered texture as history without copying the whole
+            // frame. V4 uses its own ring of original, unfiltered images.
+            auto* output = detail::g_mbSwap.srv;
+            if (g_mbMode != MotionBlurMode::V4)
+                std::swap(detail::g_mbPrev, detail::g_mbSwap);
+            if (!mirror && display)
+                passes::copy(output, display, dispW, dispH);
+            else if (!mirror)
             {
-                ID3D11RenderTargetView* bbRtv = nullptr;
-                if (SUCCEEDED(detail::g_device->CreateRenderTargetView(bb, nullptr, &bbRtv)) && bbRtv)
+                ID3D11Texture2D* bb = nullptr;
+                if (SUCCEEDED(detail::g_swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)))
                 {
-                    passes::copy(detail::g_mbSwap.srv, bbRtv, dispW, dispH);
-                    bbRtv->Release();
+                    ID3D11RenderTargetView* bbRtv = nullptr;
+                    if (SUCCEEDED(detail::g_device->CreateRenderTargetView(bb, nullptr, &bbRtv)) && bbRtv)
+                    {
+                        passes::copy(output, bbRtv, dispW, dispH);
+                        bbRtv->Release();
+                    }
+                    bb->Release();
                 }
-                bb->Release();
             }
         }
     }
-    else if (menuOpen)
+    else if (menuOpen || !allowWrites)
     {
         detail::g_mbHasHistory = false;
         v4::reset();
@@ -152,7 +187,7 @@ void passBody(ID3D11RenderTargetView* boundRtv, bool allowWrites)
     // Con el menu cerrado y sin modulos que quieran el backdrop, el ghost es
     // lo unico necesario: se salta la cadena (downscale + gauss + composite).
     float menuAnim = mc::menu::animationAlpha();
-    bool needChain = menuAnim > 0.001f;
+    bool needChain = menuAnim > 0.001f || g_fullRateRequested;
     if (!needChain)
     {
         auto modOn = [](const char* name) {
@@ -175,8 +210,19 @@ void passBody(ID3D11RenderTargetView* boundRtv, bool allowWrites)
         return;
     }
 
-    const bool riseMode = mc::gui::blurMode() == 2;
-    if (riseMode && shaders::ok())
+    const bool riseMode = mode == 2;
+    if (!reuse && fastRise && shaders::ok())
+    {
+        // Only the frosted backdrop is downsampled. The original kernel
+        // reaches 12 * 3 screen pixels. Nine quarter-size texels match it.
+        auto& half = detail::g_btHalf;
+        auto& scratch = detail::g_btQuarter;
+        auto& result = detail::g_btHudRise;
+        passes::copy(src, half.rtv, half.w, half.h);
+        passes::riseGauss(half.srv, scratch.rtv, scratch.w, scratch.h, 1.f, 0.f, 9.f, 1.f);
+        passes::riseGauss(scratch.srv, result.rtv, result.w, result.h, 0.f, 1.f, 9.f, 1.f);
+    }
+    else if (!reuse && riseMode && shaders::ok())
     {
         // Rise filtra el frame a resolución completa con radius=12 y
         // compression=3. El kernel es separable y devuelve alpha opaco; la
@@ -187,7 +233,7 @@ void passBody(ID3D11RenderTargetView* boundRtv, bool allowWrites)
         passes::riseGauss(detail::g_btRiseA.srv, detail::g_btRiseB.rtv,
                           dispW, dispH, 0.0f, 1.0f, 12.0f, 3.0f);
     }
-    else
+    else if (!reuse)
     {
         // Cadena progresiva de halving: la interpolación bilinear produce
         // un box 2x2 real por paso antes del gaussiano de bajo costo.
@@ -210,6 +256,12 @@ void passBody(ID3D11RenderTargetView* boundRtv, bool allowWrites)
         }
     }
 
+    if (!reuse)
+    {
+        lastFilter = nowFilter;
+        lastMode = mode;
+        g_fastRise = fastRise;
+    }
     if (shaders::ok())
     {
         // Composite Mica + Glass directo al backbuffer (puerto del legacy
@@ -228,7 +280,7 @@ void passBody(ID3D11RenderTargetView* boundRtv, bool allowWrites)
             // composite de la cadena de blur.
             ID3D11ShaderResourceView* compSrc = g_debugCompositeRaw
                                                      ? capture::persistentSrv()
-                                                     : (riseMode ? detail::g_btRiseB.srv
+                                                     : (riseMode ? (g_fastRise ? detail::g_btHudRise.srv : detail::g_btRiseB.srv)
                                                                  : detail::g_btGaussB.srv);
             static bool s_logComp = false;
             if (!s_logComp)
@@ -335,6 +387,7 @@ void setDisplaySize(float w, float h)
 
 void onResize()
 {
+    g_hasContent = false;
     v4::release();
     textures::release();
     capture::release();
@@ -351,13 +404,13 @@ void shutdown()
     g_hasContent = false;
 }
 
-void runPass(ID3D11RenderTargetView* boundRtv, bool allowBackbufferWrites)
+void runPass(ID3D11RenderTargetView* boundRtv, bool allowBackbufferWrites, ID3D11RenderTargetView* display)
 {
     if (g_broken)
         return;
     __try
     {
-        passBody(boundRtv, allowBackbufferWrites);
+        passBody(boundRtv, allowBackbufferWrites, display);
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
@@ -386,6 +439,8 @@ void drawStartMenuBackground(ID3D11RenderTargetView* target, float timeSeconds)
 
 bool wanted()
 {
+    if (g_suspended)
+        return false;
     if (mc::menu::visible())
         return true;
 
@@ -432,7 +487,7 @@ void setMenuGlass(bool on)
 
 bool ready()
 {
-    return textures::ensure();
+    return !g_suspended && textures::ensure();
 }
 
 void* srv()
@@ -440,7 +495,7 @@ void* srv()
     if (!g_hasContent)
         return nullptr;
     if (mc::gui::blurMode() == 2 && shaders::ok() && detail::g_btRiseB.srv)
-        return (void*)detail::g_btRiseB.srv;
+        return g_fastRise ? detail::g_btHudRise.srv : detail::g_btRiseB.srv;
     if (shaders::ok() && detail::g_btGaussB.srv)
         return (void*)detail::g_btGaussB.srv;
     return (void*)detail::g_btSmall.srv;
@@ -479,7 +534,7 @@ void setMotionBlurEnabled(bool on)
 
 bool motionBlurEnabled()
 {
-    return g_mbEnabled;
+    return g_mbEnabled && !g_suspended;
 }
 
 void setMotionBlurStrength(float strength)
@@ -539,6 +594,14 @@ void setDebugCompositeRaw(bool on)
 
 void beginAcrylic()
 {
+    const bool suspend = pacing::skipGameplayBlur() && !rtwatch::enabled() && !g_debugCompositeRaw;
+    if (suspend && !g_suspended)
+    {
+        // Discard history once. Do not blend a pre-menu frame on resume.
+        g_hasContent = false;
+        resetMotionBlur();
+    }
+    g_suspended = suspend;
     g_acrylic.clear();
     g_fullRateRequested = false;
 }

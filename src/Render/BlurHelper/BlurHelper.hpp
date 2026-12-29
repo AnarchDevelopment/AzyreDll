@@ -40,7 +40,8 @@ void* captureSrv();   // captura RAW sin blur (debug F9)
 // (los widgets acrilicos mantienen su blur en vivo) pero sin tocar el
 // swap chain — sin GetBuffer/CopyResource del backbuffer y sin los
 // composites Glass/Mica escritos al backbuffer.
-void runPass(ID3D11RenderTargetView* boundRtv, bool allowBackbufferWrites = true);
+void runPass(ID3D11RenderTargetView* boundRtv, bool allowBackbufferWrites = true,
+             ID3D11RenderTargetView* display = nullptr);
 void drawStartMenuBackground(ID3D11RenderTargetView* target, float timeSeconds);
 void identifyGameBbRTV(ID3D11RenderTargetView* rtv);
 void setRecording(bool on);

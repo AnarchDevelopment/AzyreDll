@@ -8,6 +8,7 @@
 #include "GUI/Theme.hpp"
 #include "GUI/Widgets.hpp"
 #include "Render/DX11.hpp"
+#include "Render/FrameStats.hpp"
 #include "SDK/Core/Game.hpp"
 
 #include <imgui.h>
@@ -48,7 +49,7 @@ void Watermark::onRender()
 }
 
 // =============== MODO AZYRE (panel acrilico clasico) ===============
-void Watermark::renderAzyre(ImDrawList* d, float sw, float sh, ImGuiIO& io)
+void Watermark::renderAzyre(ImDrawList* d, float sw, float sh, ImGuiIO&)
 {
     Game& game = Game::get();
     ULONGLONG now = GetTickCount64();
@@ -61,11 +62,14 @@ void Watermark::renderAzyre(ImDrawList* d, float sw, float sh, ImGuiIO& io)
         lastName = now;
     }
 
+    char rate[24] = "-- FPS";
+    if (const float fps = dx11::presentedFps(); fps > 0.f)
+        snprintf(rate, sizeof(rate), "%.0f FPS", fps);
     char buf[160];
     if (!playerName.empty())
-        snprintf(buf, sizeof(buf), "AZYRE  |  %s  |  %.0f FPS", playerName.c_str(), io.Framerate);
+        snprintf(buf, sizeof(buf), "AZYRE  |  %s  |  %s", playerName.c_str(), rate);
     else
-        snprintf(buf, sizeof(buf), "AZYRE  |  %.0f FPS", io.Framerate);
+        snprintf(buf, sizeof(buf), "AZYRE  |  %s", rate);
 
     ImVec2 ts = ImGui::CalcTextSize(buf);
     float pad = 9.0f;

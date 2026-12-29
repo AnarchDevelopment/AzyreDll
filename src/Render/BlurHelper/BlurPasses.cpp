@@ -72,7 +72,8 @@ void startMenuBackground(ID3D11RenderTargetView* dst, UINT w, UINT h,
 
 void motionBlur(ID3D11ShaderResourceView* cur, ID3D11ShaderResourceView* prev,
                 ID3D11RenderTargetView* dst, UINT w, UINT h, float blendFactor, int mode,
-                ID3D11ShaderResourceView* history, unsigned int count, unsigned int oldest)
+                ID3D11ShaderResourceView* history, unsigned int count, unsigned int oldest,
+                ID3D11RenderTargetView* display)
 {
     if (!g_motionBlurPS || !cur || !prev || !dst)
         return;
@@ -97,7 +98,8 @@ void motionBlur(ID3D11ShaderResourceView* cur, ID3D11ShaderResourceView* prev,
     vp.Height = (FLOAT)h;
     vp.MaxDepth = 1.0f;
 
-    g_context->OMSetRenderTargets(1, &dst, nullptr);
+    ID3D11RenderTargetView* outputs[] = {dst, display};
+    g_context->OMSetRenderTargets(display ? 2 : 1, outputs, nullptr);
     g_context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
     g_context->OMSetDepthStencilState(nullptr, 0);
     g_context->RSSetViewports(1, &vp);

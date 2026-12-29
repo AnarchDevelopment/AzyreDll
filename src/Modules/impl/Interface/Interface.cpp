@@ -6,6 +6,7 @@
 #include "GUI/Widgets.hpp"
 #include "Render/BlurHelper/BlurHelper.hpp"
 #include "Render/DX11.hpp"
+#include "Render/FrameStats.hpp"
 #include "Config/Config.hpp"
 #include "Framework/Hook.hpp"
 #include "Framework/Log.hpp"
@@ -523,7 +524,10 @@ void InterfaceModule::drawSettings()
     ImGui::SeparatorText("System");
     ImGui::TextDisabled("Renderer: DX11  |  Backend: ImGui %s", ImGui::GetVersion());
     ImGui::TextDisabled("Display: %.0f x %.0f", ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y);
-    ImGui::TextDisabled("FPS: %.1f  (%.2f ms/frame)", ImGui::GetIO().Framerate, 1000.0f / ImGui::GetIO().Framerate);
+    if (const float fps = dx11::presentedFps(); fps > 0.f)
+        ImGui::TextDisabled("FPS: %.1f  (%.2f ms/frame)", fps, 1000.f / fps);
+    else
+        ImGui::TextDisabled("FPS: --");
 }
 
 nlohmann::json InterfaceModule::saveSettings() const

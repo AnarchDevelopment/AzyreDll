@@ -6,6 +6,7 @@
 //
 
 #include "D2D.hpp"
+#include "Render/FramePacing.hpp"
 
 #include "Framework/Log.hpp"
 
@@ -241,6 +242,8 @@ void D2D::blurCallback(const ImDrawList* parent_list, const ImDrawCmd* cmd)
 
 bool D2D::addBlur(ImDrawList* drawList, float strength, std::optional<ImVec4> clipRect, float rounding)
 {
+    if (mc::pacing::skipGameplayBlur())
+        return false;
     if (!initD2D) {
         return false;
     }
@@ -281,7 +284,7 @@ void D2D::blurCallbackOptimized(const ImDrawList* parent_list, const ImDrawCmd* 
         D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(sourceBitmap->GetPixelFormat());
         d2dDeviceContext->CreateBitmap(bitmapSize, props, &cachedBitmap);
         auto destPoint = D2D1::Point2U(0, 0);
-        auto rect = D2D1::RectU(0, 0, io.DisplaySize.x, io.DisplaySize.y);
+        auto rect = D2D1::RectU(0, 0, bitmapSize.width, bitmapSize.height);
         cachedBitmap->CopyFromBitmap(&destPoint, sourceBitmap.get(), &rect);
     }
 

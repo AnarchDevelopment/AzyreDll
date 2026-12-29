@@ -115,7 +115,10 @@ ID3D11ShaderResourceView* find(ID3D11RenderTargetView* boundRtv, bool* outFlip,
                    (int)bd.Format, msaa ? 1 : 0, flip ? 1 : 0);
         }
 
-        hr = g_device->CreateShaderResourceView(bb, nullptr, &src);
+        // Composition swapchains often omit shader input. Avoid a failed
+        // device call on every frame before taking the copy path.
+        hr = (bd.BindFlags & D3D11_BIND_SHADER_RESOURCE)
+            ? g_device->CreateShaderResourceView(bb, nullptr, &src) : E_INVALIDARG;
         if (FAILED(hr) || !src)
         {
             src = nullptr;
