@@ -14,6 +14,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <cmath>
+#include <intrin.h>
 
 namespace mc::pacing {
 namespace {
@@ -43,8 +45,111 @@ Rendering original = nullptr;
 void* target = nullptr;
 std::atomic<bool> extraFrames{true};
 std::atomic<bool> fastHud{true};
-std::atomic<bool> maximum{true};
 thread_local bool inExtraFrame = false;
+// XAML dispatches OS input between callbacks. Keep the game queue drain
+// active on every frame so a late event always reaches the native manager.
+using Drain = bool(__fastcall*)(void*);
+using Update = void(__fastcall*)(void*);
+Drain drain = nullptr;
+Update poll = nullptr, dispatch = nullptr;
+std::atomic<bool> inputInstalled{false};
+thread_local InputBatch batch;
+thread_local bool reused = false;
+
+bool __fastcall drainOne(void* platform)
+{
+    const bool event = drain(platform);
+    if (inExtraFrame)
+        batch.observe(event);
+    return event;
+}
+
+bool repeatInput()
+{
+    return inExtraFrame && batch.canReuse() && inputInstalled.load(std::memory_order_acquire) && dx11::unlockFps() &&
+           input::frameKeys().gameplay && !menu::uiOwnsInput();
+}
+
+void __fastcall pollDevices(void* devices)
+{
+    if (!repeatInput())
+        poll(devices);
+}
+
+using Axis = void(__fastcall*)(void*, unsigned, float, float);
+constexpr uintptr_t kAxis = 0x789410;
+constexpr uintptr_t kMouseReturn = 0x78B41B;
+Axis axis = nullptr;
+thread_local MouseResponse response;
+thread_local float mouseFactor = 0.f;
+
+void __fastcall queueAxis(void* queue, unsigned id, float dx, float dy)
+{
+    if (id == 1 && mouseFactor > 0.f &&
+        reinterpret_cast<uintptr_t>(_ReturnAddress()) == mem::resolve(kMouseReturn))
+    {
+        if (dx != 0.f || dy != 0.f)
+            response.motion = response.last;
+        dx *= mouseFactor;
+        dy *= mouseFactor;
+    }
+    axis(queue, id, dx, dy);
+}
+
+float gameplayScale()
+{
+    if (!dx11::unlockFps() || !input::frameKeys().gameplay || menu::uiOwnsInput() ||
+        !Game::get().localFound())
+    {
+        if (!dx11::unlockFps() || !Game::get().localFound())
+            response = {};
+        return 0.f;
+    }
+    const auto options = Game::get().client().optionsAddr();
+    if (!options)
+        return response.scale;
+    const float gain = mem::read<float>(options + off::options::SensitivityGain);
+    static thread_local auto next = dx11::FrameMeter::Clock::time_point{};
+    const auto now = dx11::FrameMeter::Clock::now();
+    const double seconds = std::chrono::duration<double>(now.time_since_epoch()).count();
+    const float scale = response.update(seconds, dx11::presentedFrames(), gain);
+    if (now >= next)
+    {
+        next = now + std::chrono::seconds(10);
+        MC_LOG("[UnlockFPS] sensitivity=%.3f gain=%.3f filteredFPS=%.1f mouseScale=%.3f",
+               mem::read<float>(options + off::options::Sensitivity), gain, response.rate, scale);
+    }
+    return scale;
+}
+
+void __fastcall dispatchInput(void* manager)
+{
+    if (repeatInput())
+        reused = true;
+    else
+    {
+        struct Restore
+        {
+            float previous = mouseFactor;
+            ~Restore() { mouseFactor = previous; }
+        } restore;
+        mouseFactor = gameplayScale();
+        dispatch(manager);
+    }
+}
+
+constexpr uintptr_t kDrain = 0x6BCBB0, kPoll = 0x3EF4A0, kDispatch = 0x781DB0;
+constexpr uint8_t drainBytes[] = {0x48,0x8B,0xC4,0x56,0x57,0x41,0x54,0x41,0x56,0x41,0x57};
+constexpr uint8_t pollBytes[] = {0x40,0x56,0x48,0x83,0xEC,0x30,0x48,0x89,0x5C,0x24,0x48};
+constexpr uint8_t dispatchBytes[] = {0x48,0x8B,0xC4,0x55,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57};
+
+template<class Fn>
+bool installInput(uintptr_t rva, Fn replacement, Fn& trampoline)
+{
+    return hook::create(reinterpret_cast<void*>(mem::resolve(rva)),
+                        reinterpret_cast<void*>(replacement), reinterpret_cast<void**>(&trampoline));
+}
+
 uintptr_t settings = 0;
 bool changedSync = false;
 bool syncOff = false;
@@ -101,13 +206,17 @@ void __fastcall rendering(void* self, void* sender, void* args)
 
     auto now = Clock::now();
     double cost = Milliseconds(now - start).count();
-    const bool boost = maxFps() && input::frameKeys().gameplay;
-    for (int i = 0; i < 15 && budget.fits(Milliseconds(now - start).count(), cost, boost); ++i)
+    const bool gameplay = input::frameKeys().gameplay;
+    for (int i = 0; i < 15 && budget.fits(Milliseconds(now - start).count(), cost, gameplay, i == 0); ++i)
     {
         if (!dx11::unlockFps() || !extraFrames.load(std::memory_order_relaxed) ||
             !Game::get().localFound())
             break;
         before = dx11::presentedFrames();
+        batch = {};
+        reused = false;
+        const auto player = Game::get().localPlayer();
+        const float yaw = player.yaw();
         inExtraFrame = true;
         original(self, sender, args);
         inExtraFrame = false;
@@ -115,6 +224,22 @@ void __fastcall rendering(void* self, void* sender, void* args)
             break;
         const auto end = Clock::now();
         cost = Milliseconds(end - now).count();
+        // Count residual yaw changes without writing to the player or
+        // altering controller sensitivity, recoil or server corrections.
+        static thread_local unsigned samples = 0, skipped = 0, turned = 0;
+        if (reused && Game::get().localFound())
+        {
+            ++skipped;
+            const float delta = Game::get().localPlayer().yaw() - yaw;
+            if (std::abs(std::remainder(delta, 360.f)) > 0.001f)
+                ++turned;
+        }
+        if (++samples == 1024)
+        {
+            MC_LOG("[UnlockFPS] extras=%u inputReused=%u yawChangedOnReuse=%u",
+                   samples, skipped, turned);
+            samples = skipped = turned = 0;
+        }
         budget.observe(cost);
         now = end;
         if (!reported)
@@ -140,13 +265,30 @@ void install()
     auto* callback = reinterpret_cast<void*>(mem::resolve(kRenderingCallback));
     if (hook::create(callback, reinterpret_cast<void*>(&rendering), reinterpret_cast<void**>(&original)))
         target = callback;
-    MC_LOG("[UnlockFPS] XAML callback installed=%d", target != nullptr);
+    const bool inputReady = target && matches(kDrain, drainBytes) && matches(kPoll, pollBytes) &&
+        matches(kDispatch, dispatchBytes) && installInput(kDrain, drainOne, drain) &&
+        installInput(kPoll, pollDevices, poll) && installInput(kDispatch, dispatchInput, dispatch);
+    constexpr uint8_t axisBytes[] = {0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x40};
+    constexpr uint8_t mouseCall[] = {0xE8,0xF5,0xDF,0xFF,0xFF};
+    const bool mouseReady = inputReady && matches(kAxis, axisBytes) &&
+        matches(kMouseReturn - 5, mouseCall) && installInput(kAxis, queueAxis, axis);
+    MC_LOG("[UnlockFPS] mouse compensation installed=%d", mouseReady);
+    inputInstalled.store(inputReady, std::memory_order_release);
+    MC_LOG("[UnlockFPS] XAML callback installed=%d inputReuse=%d", target != nullptr, inputReady);
 }
 
 void uninstall()
 {
+    inputInstalled.store(false, std::memory_order_release);
     if (target)
         hook::remove(target);
+    if (dispatch) hook::remove(reinterpret_cast<void*>(mem::resolve(kDispatch)));
+    if (poll) hook::remove(reinterpret_cast<void*>(mem::resolve(kPoll)));
+    if (drain) hook::remove(reinterpret_cast<void*>(mem::resolve(kDrain)));
+    if (axis) hook::remove(reinterpret_cast<void*>(mem::resolve(kAxis)));
+    axis = nullptr;
+    dispatch = poll = nullptr;
+    drain = nullptr;
     target = nullptr;
     original = nullptr;
 }
@@ -154,13 +296,6 @@ void uninstall()
 void setExtraFrames(bool enabled) { extraFrames.store(enabled, std::memory_order_relaxed); }
 void setOptimizeHudBlur(bool enabled) { fastHud.store(enabled, std::memory_order_relaxed); }
 bool optimizeHudBlur() { return dx11::unlockFps() && fastHud.load(std::memory_order_relaxed); }
-void setMaxFps(bool enabled) { maximum.store(enabled, std::memory_order_relaxed); }
-bool maxFps() { return dx11::unlockFps() && maximum.load(std::memory_order_relaxed); }
-bool skipGameplayBlur()
-{
-    return maxFps() && input::frameKeys().gameplay && !menu::uiOwnsInput() &&
-           menu::animationAlpha() <= 0.001f;
-}
 bool callbackAvailable() { return target != nullptr; }
 bool isExtraFrame() { return inExtraFrame; }
 bool nativeSyncOff() { return syncOff; }

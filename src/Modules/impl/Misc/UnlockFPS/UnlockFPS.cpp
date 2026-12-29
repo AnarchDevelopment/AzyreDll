@@ -20,7 +20,6 @@ void UnlockFPS::onEnable()
 {
     // Config loading can precede DXGI initialization. Apply native changes
     // from the render thread once the first game frame is available.
-    pacing::setMaxFps(maxFps_);
     pacing::setExtraFrames(extraFrames_);
     pacing::setOptimizeHudBlur(optimizeHudBlur_);
     dx11::setAllowTearing(tearing_);
@@ -38,7 +37,6 @@ void UnlockFPS::onDisable()
 
 void UnlockFPS::onFrame(float)
 {
-    pacing::setMaxFps(maxFps_);
     pacing::setExtraFrames(extraFrames_);
     pacing::setOptimizeHudBlur(optimizeHudBlur_);
     dx11::setAllowTearing(tearing_);
@@ -86,11 +84,7 @@ void UnlockFPS::drawSettings()
         dx11::setAllowTearing(tearing_);
     if (widgets::Checkbox("Extra XAML frames##fps", &extraFrames_))
         pacing::setExtraFrames(extraFrames_);
-    if (widgets::Checkbox("Max FPS##fps", &maxFps_))
-        pacing::setMaxFps(maxFps_);
-    if (maxFps_)
-        ImGui::TextDisabled("Pauses HUD blur and MotionBlur during gameplay.");
-    else if (widgets::Checkbox("Optimize HUD blur##fps", &optimizeHudBlur_))
+    if (widgets::Checkbox("Optimize HUD blur##fps", &optimizeHudBlur_))
         pacing::setOptimizeHudBlur(optimizeHudBlur_);
 
     const float fps = dx11::presentedFps();

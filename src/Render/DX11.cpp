@@ -937,7 +937,7 @@ static void presentBody(IDXGISwapChain* pSwapChain)
         // completamente inerte (ni init ni begin/end) para no interferir con el
         // device del juego. La init es lazy: la primera vez que se usa.
 #ifdef _MSC_VER
-        bool d2dActive = (mc::gui::blurMode() == 1) && !pacing::skipGameplayBlur();
+        bool d2dActive = (mc::gui::blurMode() == 1);
         if (d2dActive)
         {
             static bool s_d2dInited = false;
@@ -1038,8 +1038,8 @@ struct GameplayTiming
     void report(const char* group)
     {
         if (count)
-            MC_LOG("[UnlockFPS] gameplay=%s maxFPS=%d n=%u mean=%.2fms peak=%.2fms overlay=%.2fms",
-                   group, pacing::maxFps(), count, frame / count, peak, overlay / count);
+            MC_LOG("[UnlockFPS] gameplay=%s n=%u mean=%.2fms peak=%.2fms overlay=%.2fms",
+                   group, count, frame / count, peak, overlay / count);
         *this = {};
     }
 };
@@ -1094,7 +1094,7 @@ static HRESULT presentFrame(IDXGISwapChain* chain, UINT sync, UINT flags,
     static thread_local auto nextReport = now;
     static thread_local double overlayMs = 0, presentMs = 0;
     static thread_local unsigned count = 0, extra = 0;
-    static thread_local GameplayTiming clicks, other;
+    static thread_local GameplayTiming clicks, other, extraClicks, extraOther;
     const bool enabled = unlockFps();
     if (enabled && hr == S_OK)
     {
@@ -1104,7 +1104,11 @@ static HRESULT presentFrame(IDXGISwapChain* chain, UINT sync, UINT flags,
         const auto& keys = input::frameKeys();
         if (keys.gameplay && previous != FrameMeter::Clock::time_point{} &&
             now - previous < std::chrono::seconds(1))
-            (keys.mousePress ? clicks : other).add(Ms(now - previous).count(), cpu);
+        {
+            auto& group = pacing::isExtraFrame() ? (keys.mousePress ? extraClicks : extraOther)
+                                                : (keys.mousePress ? clicks : other);
+            group.add(Ms(now - previous).count(), cpu);
+        }
         presentMs += Ms(now - presentStart).count();
         ++count;
         extra += mc::pacing::isExtraFrame() ? 1u : 0u;
@@ -1120,6 +1124,8 @@ static HRESULT presentFrame(IDXGISwapChain* chain, UINT sync, UINT flags,
         readHits = readMisses = 0;
         clicks.report("click");
         other.report("other");
+        extraClicks.report("extra-click");
+        extraOther.report("extra-other");
         count = extra = 0;
         overlayMs = presentMs = 0;
         wasEnabled = enabled;

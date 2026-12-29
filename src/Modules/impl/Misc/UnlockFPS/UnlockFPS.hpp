@@ -24,7 +24,6 @@ public:
             {"allowTearing", tearing_},
             {"extraFrames", extraFrames_},
             {"optimizeHudBlur", optimizeHudBlur_},
-            {"maxFps", maxFps_},
         };
     }
 
@@ -34,7 +33,6 @@ public:
         tearing_ = j.value("allowTearing", tearing_);
         extraFrames_ = j.value("extraFrames", extraFrames_);
         optimizeHudBlur_ = j.value("optimizeHudBlur", optimizeHudBlur_);
-        maxFps_ = j.value("maxFps", maxFps_);
     }
 
 private:
@@ -45,7 +43,6 @@ private:
     bool tearing_ = true;
     bool extraFrames_ = true;
     bool optimizeHudBlur_ = true;
-    bool maxFps_ = true;
     uintptr_t options_ = 0;
     bool previousNativeLimit_ = true;
     bool nativeLimitCaptured_ = false;

@@ -6,7 +6,6 @@
 //
 
 #include "D2D.hpp"
-#include "Render/FramePacing.hpp"
 
 #include "Framework/Log.hpp"
 
@@ -242,8 +241,6 @@ void D2D::blurCallback(const ImDrawList* parent_list, const ImDrawCmd* cmd)
 
 bool D2D::addBlur(ImDrawList* drawList, float strength, std::optional<ImVec4> clipRect, float rounding)
 {
-    if (mc::pacing::skipGameplayBlur())
-        return false;
     if (!initD2D) {
         return false;
     }

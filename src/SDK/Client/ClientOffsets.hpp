@@ -58,6 +58,9 @@ namespace chain
 
 namespace options
 {
+    // ctrl_sensitivity and the nonlinear gain computed by sub_140254570.
+    constexpr uintptr_t Sensitivity = 0xBC;
+    constexpr uintptr_t SensitivityGain = 0xC0;
     // Options::save/load emits this byte as `bobView`; it is the native
     // Options::viewBobbing flag in this build. The next byte (+0xD1) is
     // limitFramerate.

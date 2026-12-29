@@ -34,6 +34,61 @@ int main()
     assert(FrameMeter::delta(start, start + 5s) == 0.2f);
     assert(FrameMeter::delta(start, start) > 0.f);
 
+    for (float gain : {0.30f, 0.55f, 0.77f})
+    {
+        for (float hz : {30.f, 60.f, 90.f, 120.f, 144.f, 240.f, 360.f})
+        {
+            const float scale = mc::pacing::mouseScale(gain, hz);
+            assert(std::abs(scale * hz - (std::min)(hz, 60.f)) < 0.001f);
+        }
+    }
+    assert(mc::pacing::mouseScale(0.f, 144.f) == 1.f);
+    assert(mc::pacing::mouseScale(0.5f, NAN) == 1.f);
+
+    mc::pacing::MouseResponse mouse;
+    double time = 0;
+    std::uint64_t frames = 0;
+    auto run = [&](int hz, bool moving) {
+        time += 1.0 / 60;
+        frames += hz / 60;
+        const float value = mouse.update(time, frames, 0.572f);
+        if (moving)
+            mouse.motion = time;
+        return value;
+    };
+    for (int i = 0; i < 300; ++i)
+        run(180, true);
+    const float steady = mouse.scale;
+    assert(std::abs(steady - 1.f / 3) < 0.012f);
+    // Repeated short bursts and dips during a continuous mouse sweep.
+    for (int i = 0; i < 240; ++i)
+        assert(run((i / 10) % 2 ? 120 : 240, true) == steady);
+    // A sustained change of cadence should converge even without a pause.
+    for (int i = 0; i < 360; ++i)
+    {
+        const float previous = mouse.scale;
+        const float next = run(60, true);
+        assert(std::abs(next - previous) < 0.03f);
+    }
+    assert(mouse.scale > 0.96f);
+    for (int i = 0; i < 360; ++i)
+        run(240, false);
+    assert(std::abs(mouse.scale - 0.25f) < 0.01f);
+    const float beforePause = mouse.scale;
+    assert(mouse.update(time + 5, frames, 0.572f) == beforePause);
+
+    mc::pacing::InputBatch input;
+    assert(!input.canReuse());
+    input.observe(false);
+    assert(input.canReuse());
+    for (int i = 0; i < 1000; ++i)
+    {
+        input = {};
+        input.observe(true);
+        input.observe(false);
+        assert(!input.canReuse());
+    }
+
     mc::pacing::FrameBudget budget;
     assert(budget.begin(16.67));
     assert(budget.fits(8.0, 8.0)); // the old 14 ms ceiling rejected this
@@ -60,6 +115,9 @@ int main()
     for (int i = 0; i < 5; ++i)
         assert(fast.begin(16.67));
     assert(fast.fits(12.0, 6.0, true));
+    assert(fast.fits(11.8, 11.8, true, true));
+    assert(!fast.fits(11.8, 11.8, true, false));
+    assert(!fast.fits(15.0, 15.0, true, true));
     fast.observe(27.0);
     assert(fast.extraCost < 7.1);
     assert(!fast.fits(20.0, 2.0, true));

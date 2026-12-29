@@ -34,7 +34,6 @@ namespace {
 bool g_broken = false;       // SEH desactivo el pase para siempre
 bool g_hasContent = false;   // gaussB tiene un blur valido del frame actual
 bool g_fastRise = false;
-bool g_suspended = false;
 bool g_debugCompositeRaw = false; // F11: componer la captura RAW sin blur
 MotionBlurMode g_mbMode = MotionBlurMode::Current;
 unsigned int g_mbV4Frames = 6;
@@ -439,8 +438,6 @@ void drawStartMenuBackground(ID3D11RenderTargetView* target, float timeSeconds)
 
 bool wanted()
 {
-    if (g_suspended)
-        return false;
     if (mc::menu::visible())
         return true;
 
@@ -487,7 +484,7 @@ void setMenuGlass(bool on)
 
 bool ready()
 {
-    return !g_suspended && textures::ensure();
+    return textures::ensure();
 }
 
 void* srv()
@@ -534,7 +531,7 @@ void setMotionBlurEnabled(bool on)
 
 bool motionBlurEnabled()
 {
-    return g_mbEnabled && !g_suspended;
+    return g_mbEnabled;
 }
 
 void setMotionBlurStrength(float strength)
@@ -594,14 +591,6 @@ void setDebugCompositeRaw(bool on)
 
 void beginAcrylic()
 {
-    const bool suspend = pacing::skipGameplayBlur() && !rtwatch::enabled() && !g_debugCompositeRaw;
-    if (suspend && !g_suspended)
-    {
-        // Discard history once. Do not blend a pre-menu frame on resume.
-        g_hasContent = false;
-        resetMotionBlur();
-    }
-    g_suspended = suspend;
     g_acrylic.clear();
     g_fullRateRequested = false;
 }
