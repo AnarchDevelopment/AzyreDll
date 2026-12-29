@@ -1,12 +1,11 @@
 #include "CustomChat.hpp"
+#include "ChatPresentation.hpp"
 
 #include "Commands/CommandManager.hpp"
 #include "Features/ChatSender.hpp"
-#include "Framework/ImRenderUtils.hpp"
 #include "Framework/Math.hpp"
 #include "Framework/Memory.hpp"
 #include "GUI/Menu.hpp"
-#include "GUI/Theme.hpp"
 #include "GUI/Widgets.hpp"
 #include "Input/InputSystem.hpp"
 #include "Modules/ModuleManager.hpp"
@@ -15,8 +14,10 @@
 #include "SDK/Core/Game.hpp"
 #include "SDK/Engine/Memory/Offsets.hpp"
 #include "SDK/UI/Hooks/KeyGateHook.hpp"
+#include "SDK/UI/Hooks/ChatOpenHook.hpp"
 
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <windows.h>
 
 #include <algorithm>
@@ -52,17 +53,10 @@ constexpr ImU32 kBaseText = IM_COL32(240, 243, 248, 255);
 constexpr ImU32 kPrefixBracket = IM_COL32(165, 173, 188, 255);
 constexpr ImU32 kMuted = IM_COL32(150, 158, 172, 255);
 
-constexpr float kMarginLeft = 16.0f;
-constexpr float kMarginBottom = 26.0f;
-constexpr float kCardRounding = 10.0f;
-constexpr float kInputRounding = 9.0f;
-
-float easeOutCubic(float t)
-{
-    t = clampf(t, 0.0f, 1.0f);
-    const float inv = 1.0f - t;
-    return 1.0f - inv * inv * inv;
-}
+constexpr float kMarginLeft = 12.0f;
+constexpr float kMarginBottom = 12.0f;
+constexpr float kCardRounding = 8.0f;
+constexpr float kInputRounding = 8.0f;
 
 std::string trimCopy(const std::string& text)
 {
@@ -213,11 +207,11 @@ bool cursorCurrentlyVisible()
     return (ci.flags & CURSOR_SHOWING) != 0;
 }
 
-// Buttery-smooth 14-layer cubic black outer glow with zero visible banding.
+// Fade the shadow outwards.
 void drawSoftBlackGlow(ImDrawList* draw, const ImVec2& min, const ImVec2& max,
                        float rounding, float alpha, float strength = 26.0f, float spread = 16.0f)
 {
-    if (!draw || alpha <= 0.004f || strength <= 0.0f || spread <= 0.0f)
+    if (!draw || max.y <= min.y || alpha <= 0.004f || strength <= 0.0f || spread <= 0.0f)
         return;
 
     constexpr int kLayers = 14;
@@ -239,8 +233,7 @@ void drawSoftBlackGlow(ImDrawList* draw, const ImVec2& min, const ImVec2& max,
 }
 
 void drawGlassCard(ImDrawList* draw, const ImVec2& min, const ImVec2& max, float rounding,
-                   float alpha, float displayW, float displayH, bool useBlur, bool useGlow,
-                   bool highlightBorder = false)
+                   float alpha, float displayW, float displayH, bool useBlur, bool useGlow)
 {
     if (!draw || alpha <= 0.004f || max.x <= min.x || max.y <= min.y)
         return;
@@ -264,71 +257,14 @@ void drawGlassCard(ImDrawList* draw, const ImVec2& min, const ImVec2& max, float
         }
     }
 
-    const ImVec4 rect(min.x, min.y, max.x, max.y);
-    if (drewBlur)
-    {
-        renderutils::fillRoundedGradientRectangle(
-            rect,
-            IM_COL32(14, 17, 24, 255),
-            IM_COL32(7, 9, 14, 255),
-            rounding,
-            0.50f * alpha,
-            0.62f * alpha,
-            0,
-            draw);
-    }
-    else
-    {
-        renderutils::fillRoundedGradientRectangle(
-            rect,
-            IM_COL32(14, 17, 24, 255),
-            IM_COL32(8, 10, 15, 255),
-            rounding,
-            0.84f * alpha,
-            0.90f * alpha,
-            0,
-            draw);
-    }
-
-    if (highlightBorder)
-    {
-        const ImU32 border = theme::AccentAtU32(min.x, min.y, 0.55f * alpha);
-        draw->AddRect(min, max, border, rounding, 0, 1.0f);
-    }
-    else
-    {
-        draw->AddRect(min, max,
-                      IM_COL32(255, 255, 255, static_cast<int>(24.0f * alpha)),
-                      rounding, 0, 1.0f);
-    }
-}
-
-const char* keyName(int key)
-{
-    static char name[16];
-    if (key == 0)
-        return "None";
-    if ((key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9'))
-    {
-        name[0] = static_cast<char>(key);
-        name[1] = '\0';
-        return name;
-    }
-    if (key >= VK_F1 && key <= VK_F12)
-    {
-        std::snprintf(name, sizeof(name), "F%d", key - VK_F1 + 1);
-        return name;
-    }
-    if (key == VK_SPACE) return "Space";
-    if (key == VK_RETURN) return "Enter";
-    std::snprintf(name, sizeof(name), "0x%02X", key);
-    return name;
+    draw->AddRectFilled(min, max, IM_COL32(12, 12, 14,
+        static_cast<int>((drewBlur ? 126.f : 156.f) * alpha)), rounding);
 }
 
 } // namespace
 
 CustomChat::CustomChat()
-    : Module("Custom Chat", "Animated glassmorphic chat overlay", Category::Interface, 0)
+    : Module("Custom Chat", "Rise-style chat with scrollable history and command input", Category::Interface, 0)
 {
     markHasSettings();
 }
@@ -336,6 +272,8 @@ CustomChat::CustomChat()
 void CustomChat::openPanel()
 {
     open_ = true;
+    caretX_ = stripTime_ = 0.f;
+    panelHeightAnim_ = hudHeightAnim_;
     focusPending_ = true;
     scrollTarget_ = 0.0f;
     scrollDisplay_ = 0.0f;
@@ -343,6 +281,7 @@ void CustomChat::openPanel()
     sentDraft_.clear();
     input_[0] = '\0';
     keygate::setArmed(true);
+    input::refreshUiCapture();
 }
 
 void CustomChat::closePanel()
@@ -353,11 +292,15 @@ void CustomChat::closePanel()
         return;
     }
     open_ = false;
+    hudHeightAnim_ = panelHeightAnim_;
+    hudBgAlpha_ = 1.f;
+    stripTime_ = 0.f;
     focusPending_ = false;
     sentCursor_ = -1;
     sentDraft_.clear();
     input_[0] = '\0';
     keygate::setArmed(false);
+    input::refreshUiCapture();
 }
 
 void CustomChat::sendCurrent()
@@ -390,18 +333,19 @@ void CustomChat::sendCurrent()
         return;
     }
 
-    chatsend::send(text);
+    if (!chatsend::send(text))
+    {
+        focusPending_ = true;
+        return;
+    }
     closePanel();
 }
 
-bool CustomChat::seenRecently(const std::string& key, double now) const
+float CustomChat::arrivalOffset() const
 {
-    for (const RecentKey& rk : recentKeys_)
-    {
-        if (rk.key == key && (now - rk.time) <= 0.30)
-            return true;
-    }
-    return false;
+    if (!animations_ || !incomingLines_)
+        return 0.f;
+    return incomingLines_ * chatui::arrival(static_cast<float>(ImGui::GetTime() - arrivalTime_));
 }
 
 void CustomChat::addMessage(const std::string& source, const std::string& text)
@@ -410,15 +354,7 @@ void CustomChat::addMessage(const std::string& source, const std::string& text)
     if (plain.empty())
         return;
 
-    const std::string key = normalize(source) + "\x1f" + plain;
-    if (std::find(frameSeen_.begin(), frameSeen_.end(), key) != frameSeen_.end())
-        return;
-    frameSeen_.push_back(key);
-
     const double now = ImGui::GetTime();
-    while (!recentKeys_.empty() && (now - recentKeys_.front().time) > 0.35)
-        recentKeys_.pop_front();
-
     if (stackDuplicates_ && !history_.empty())
     {
         Entry& previous = history_.back();
@@ -428,7 +364,12 @@ void CustomChat::addMessage(const std::string& source, const std::string& text)
             ++previous.repeat;
             previous.time = now;
             previous.layoutRepeat = 0;
-            recentKeys_.push_back(RecentKey{key, now});
+            const auto oldLines = static_cast<int>(previous.lines.size());
+            layoutEntry(previous, std::min(width_, std::max(80.f, ImGui::GetIO().DisplaySize.x -
+                kMarginLeft * 2)) - 18.f);
+            const auto newLines = static_cast<int>(previous.lines.size());
+            visibleLines_ = std::max(newLines, visibleLines_ + newLines - oldLines);
+            nextHide_ = now + disappearMs_ / 1000.0;
             return;
         }
     }
@@ -437,7 +378,6 @@ void CustomChat::addMessage(const std::string& source, const std::string& text)
     entry.source = source;
     entry.normalized = plain;
     entry.time = now;
-    entry.appear = animations_ ? 0.0f : 1.0f;
 
     if (!source.empty() && !sourceAlreadyInText(source, text))
     {
@@ -450,11 +390,27 @@ void CustomChat::addMessage(const std::string& source, const std::string& text)
     if (entry.runs.empty())
         return;
 
+    const float width = std::min(width_, std::max(80.f, ImGui::GetIO().DisplaySize.x - kMarginLeft * 2));
+    layoutEntry(entry, width - 18.f);
+    const int added = static_cast<int>(entry.lines.size());
+    const int cap = std::max(1, static_cast<int>(closedHeight_ / (fontSize_ + 3.f)));
+    visibleLines_ = std::min(cap, visibleLines_ + added);
+    nextHide_ = now + disappearMs_ / 1000.0;
+    if (open_ && scrollTarget_ > 0.f)
+    {
+        scrollDisplay_ += added;
+        scrollTarget_ += added;
+    }
+    else
+    {
+        // Rebase on the current visual offset when messages arrive in a burst.
+        incomingLines_ = animations_ ? std::min(arrivalOffset() + added,
+            (open_ ? panelHeight_ : closedHeight_) / (fontSize_ + 3.f)) : 0.f;
+        arrivalTime_ = now;
+    }
     history_.push_back(std::move(entry));
     while (static_cast<int>(history_.size()) > historySize_)
         history_.pop_front();
-
-    recentKeys_.push_back(RecentKey{key, now});
 }
 
 void CustomChat::drainList(uintptr_t helper, uintptr_t offset, bool fromHudList)
@@ -473,25 +429,14 @@ void CustomChat::drainList(uintptr_t helper, uintptr_t offset, bool fromHudList)
         return;
 
     const size_t count = std::min<size_t>(bytes / stride, 64);
-    const double now = ImGui::GetTime();
-
-    // ChatHelper stores newest first; traverse in reverse for chronological order.
-    for (size_t i = count; i-- > 0;)
+    chatui::visitRows(count, fromHudList, [&](size_t i)
     {
         const uintptr_t row = begin + i * stride;
         const std::string source = mem::readString(row + off::chat::MsgSourceName);
-        const std::string text = mem::readString(row + off::chat::MsgText);
-        if (text.empty())
-            continue;
-
-        if (fromHudList)
-        {
-            const std::string key = normalize(source) + "\x1f" + normalize(text);
-            if (seenRecently(key, now))
-                continue;
-        }
-        addMessage(source, text);
-    }
+        const std::string text = mem::readString(row + off::chat::MsgVariant);
+        if (!text.empty())
+            addMessage(source, text);
+    });
 
     // Clear only the logical end pointer so the game keeps its allocation and
     // vanilla HUD/scrollback stays empty.
@@ -511,7 +456,6 @@ void CustomChat::drainChat()
     if (!helper || !mem::isReadable(helper, off::chain::ChatHudMessages + 0x10))
         return;
 
-    frameSeen_.clear();
     drainList(helper, off::chain::ChatMessages, false);
     drainList(helper, off::chain::ChatHudMessages, true);
 }
@@ -523,8 +467,8 @@ void CustomChat::layoutEntry(Entry& entry, float width)
         entry.layoutRepeat == entry.repeat && !entry.lines.empty())
         return;
 
-    ImFont* regular = dx11::gameFont();
-    ImFont* bold = dx11::gameFontBold();
+    ImFont* regular = dx11::riseFont();
+    ImFont* bold = dx11::hudFont();
     if (!regular)
         regular = ImGui::GetFont();
 
@@ -580,8 +524,8 @@ void CustomChat::drawRuns(ImDrawList* draw, ImVec2 pos,
     if (!draw || alpha <= 0.004f)
         return;
 
-    ImFont* regular = dx11::gameFont();
-    ImFont* bold = dx11::gameFontBold();
+    ImFont* regular = dx11::riseFont();
+    ImFont* bold = dx11::hudFont();
     if (!regular)
         regular = ImGui::GetFont();
 
@@ -600,42 +544,19 @@ void CustomChat::drawRuns(ImDrawList* draw, ImVec2 pos,
         const int a = static_cast<int>(((color >> IM_COL32_A_SHIFT) & 0xFF) * clampedAlpha);
         color = (color & ~IM_COL32_A_MASK) | (static_cast<ImU32>(a) << IM_COL32_A_SHIFT);
 
+        const ImVec2 origin(std::round(x), std::round(pos.y));
         if (shadow_)
         {
-            draw->AddText(font, fontSize_, ImVec2(x + 1.0f, pos.y + 1.0f),
+            const float shift = std::max(1.f, std::round(fontSize_ / 8.f));
+            draw->AddText(font, fontSize_, ImVec2(origin.x + shift, origin.y + shift),
                           IM_COL32(0, 0, 0, static_cast<int>(175.0f * clampedAlpha)),
                           run.text.c_str(), run.text.c_str() + run.text.size());
         }
-        draw->AddText(font, fontSize_, ImVec2(x, pos.y), color,
+        draw->AddText(font, fontSize_, origin, color,
                       run.text.c_str(), run.text.c_str() + run.text.size());
 
         x += measureRun(regular, bold, fontSize_, run.text, run.bold);
     }
-}
-
-void CustomChat::handleHistoryKeys(float contentWidth, float contentHeight)
-{
-    size_t totalLines = 0;
-    for (Entry& entry : history_)
-    {
-        layoutEntry(entry, contentWidth);
-        totalLines += entry.lines.size();
-    }
-
-    const float lineHeight = fontSize_ + 5.0f;
-    const int pageLines = std::max(1, static_cast<int>(contentHeight / lineHeight) - 1);
-    const float maxScroll = static_cast<float>(std::max(0, static_cast<int>(totalLines) - pageLines));
-
-    if (ImGui::IsKeyPressed(ImGuiKey_PageUp, true))
-        scrollTarget_ = std::min(maxScroll, scrollTarget_ + static_cast<float>(pageLines));
-    if (ImGui::IsKeyPressed(ImGuiKey_PageDown, true))
-        scrollTarget_ = std::max(0.0f, scrollTarget_ - static_cast<float>(pageLines));
-    if (ImGui::IsKeyPressed(ImGuiKey_Home, false))
-        scrollTarget_ = maxScroll;
-    if (ImGui::IsKeyPressed(ImGuiKey_End, false))
-        scrollTarget_ = 0.0f;
-
-    scrollTarget_ = std::clamp(scrollTarget_, 0.0f, maxScroll);
 }
 
 int CustomChat::inputCallbackStub(ImGuiInputTextCallbackData* data)
@@ -647,6 +568,12 @@ int CustomChat::inputCallbackStub(ImGuiInputTextCallbackData* data)
 
 int CustomChat::handleInputCallback(ImGuiInputTextCallbackData* data)
 {
+    if (data->EventFlag == ImGuiInputTextFlags_CallbackAlways && focusPending_)
+    {
+        data->SelectionStart = data->SelectionEnd = data->CursorPos = data->BufTextLen;
+        focusPending_ = false;
+        return 0;
+    }
     if (data->EventFlag == ImGuiInputTextFlags_CallbackCharFilter)
     {
         const ImWchar c = data->EventChar;
@@ -697,17 +624,41 @@ int CustomChat::handleInputCallback(ImGuiInputTextCallbackData* data)
 void CustomChat::drawPanel(float openProgress, bool interactive)
 {
     ImGuiIO& io = ImGui::GetIO();
-    const float eased = animations_ ? easeOutCubic(openProgress) : 1.0f;
-    const float alpha = animations_ ? clampf(openProgress, 0.0f, 1.0f) : 1.0f;
-    const float slideY = animations_ ? (1.0f - eased) * 16.0f : 0.0f;
-
-    const float width = std::min(width_, std::max(220.0f, io.DisplaySize.x - 32.0f));
-    const float inputHeight = std::max(32.0f, fontSize_ + 15.0f);
-    const float gap = 7.0f;
-    const float historyBoxH = std::min(panelHeight_, std::max(100.0f, io.DisplaySize.y - inputHeight - gap - 44.0f));
+    const float alpha = clampf(openProgress, 0.f, 1.f);
+    const float padX = 9.f, padY = 6.f, gap = 6.f;
+    const float width = std::min(width_, std::max(80.f, io.DisplaySize.x - kMarginLeft * 2));
+    const float contentWidth = width - padX * 2.f;
+    const float lineHeight = fontSize_ + 3.f;
+    const float inputHeight = fontSize_ + 12.f;
+    std::vector<DisplayLine> lines;
+    lines.reserve(history_.size());
+    for (auto& entry : history_)
+    {
+        layoutEntry(entry, contentWidth);
+        for (const auto& line : entry.lines)
+            lines.push_back({&line, 1.f});
+    }
+    const int total = static_cast<int>(lines.size());
+    const float available = std::max(lineHeight, std::min(panelHeight_,
+        io.DisplaySize.y - kMarginBottom * 2 - inputHeight - gap) - padY * 2);
+    const int visibleCap = std::max(1, static_cast<int>(available / lineHeight));
+    const float maxScroll = static_cast<float>(std::max(0, total - visibleCap));
+    const float target = total ? std::min(total, visibleCap) * lineHeight + padY * 2 : 0.f;
+    panelHeightAnim_ += (target - panelHeightAnim_) *
+        (animations_ ? 1.f - std::exp(-14.f * io.DeltaTime) : 1.f);
+    const float historyBoxH = interactive ? std::clamp(panelHeightAnim_, 0.f, target) : 0.f;
     const float totalHeight = historyBoxH + gap + inputHeight;
-
-    const ImVec2 winPos(kMarginLeft, io.DisplaySize.y - kMarginBottom - totalHeight + slideY);
+    const ImVec2 winPos(kMarginLeft, io.DisplaySize.y - kMarginBottom - totalHeight);
+    if (interactive)
+    {
+        scrollTarget_ += io.MouseWheel * 3.f;
+        if (ImGui::IsKeyPressed(ImGuiKey_PageUp)) scrollTarget_ += visibleCap;
+        if (ImGui::IsKeyPressed(ImGuiKey_PageDown)) scrollTarget_ -= visibleCap;
+        if (ImGui::IsKeyPressed(ImGuiKey_Home)) scrollTarget_ = maxScroll;
+        if (ImGui::IsKeyPressed(ImGuiKey_End)) scrollTarget_ = 0.f;
+    }
+    scrollTarget_ = std::clamp(scrollTarget_, 0.f, maxScroll);
+    scrollDisplay_ = animations_ ? std::clamp(scrollDisplay_, 0.f, maxScroll) : scrollTarget_;
 
     ImGui::SetNextWindowPos(winPos, ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(width, totalHeight), ImGuiCond_Always);
@@ -722,147 +673,151 @@ void CustomChat::drawPanel(float openProgress, bool interactive)
         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
         ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
-        ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoMouseInputs |
+        ImGuiWindowFlags_NoNavFocus |
         ImGuiWindowFlags_NoBackground;
 
-    if (ImGui::Begin("##custom_chat_panel", nullptr, flags))
+    if (ImGui::Begin("##custom_chat_panel", nullptr, flags | (interactive ? 0 : ImGuiWindowFlags_NoInputs)))
     {
         ImDrawList* draw = ImGui::GetWindowDrawList();
-        const float padX = 12.0f;
-        const float padY = 10.0f;
 
         const ImVec2 histMin = winPos;
         const ImVec2 histMax(winPos.x + width, winPos.y + historyBoxH);
 
         const float inputY = histMax.y + gap;
+        // Rise opens the input strip around its own centre.
+        const float scale = animations_ ? chatui::stripScale(stripTime_, interactive) : 1.f;
         const ImVec2 inMin(winPos.x, inputY);
         const ImVec2 inMax(winPos.x + width, inputY + inputHeight);
 
-        if (background_ || glow_)
+        if (background_)
+            drawGlassCard(draw, histMin, histMax, kCardRounding, 1.f,
+                          io.DisplaySize.x, io.DisplaySize.y, true, glow_);
+        else if (glow_)
+            drawSoftBlackGlow(draw, histMin, histMax, kCardRounding, 1.f);
+
+        if (historyBoxH > padY * 2)
         {
-            if (background_)
+            const float contentTop = histMin.y + padY;
+            const float contentBottom = histMax.y - padY;
+            const float bottomIndex = static_cast<float>(total) - scrollDisplay_ - arrivalOffset();
+            const int drawEnd = std::min(total, static_cast<int>(std::ceil(bottomIndex)) + 1);
+            const int drawStart = std::max(0, static_cast<int>(std::floor(bottomIndex - static_cast<float>(visibleCap))) - 1);
+
+            draw->PushClipRect(
+                ImVec2(histMin.x + padX - 2.0f, contentTop - 2.0f),
+                ImVec2(histMax.x - padX + 2.0f, contentBottom + 2.0f),
+                true);
+
+            for (int i = drawStart; i < drawEnd; ++i)
             {
-                drawGlassCard(draw, histMin, histMax, kCardRounding, alpha,
-                              io.DisplaySize.x, io.DisplaySize.y, true, glow_, false);
-                drawGlassCard(draw, inMin, inMax, kInputRounding, alpha,
-                              io.DisplaySize.x, io.DisplaySize.y, true, glow_, true);
+                const float distFromBottom = bottomIndex - static_cast<float>(i);
+                const float y = contentBottom - distFromBottom * lineHeight;
+                if (y + lineHeight < contentTop - 2.0f || y > contentBottom + 2.0f)
+                    continue;
+                const DisplayLine& dl = lines[static_cast<size_t>(i)];
+                drawRuns(draw, ImVec2(histMin.x + padX, y), *dl.runs, dl.alpha);
             }
-            else if (glow_)
+
+            draw->PopClipRect();
+
+            // Subtle scrollbar indicator only when scrolled or overflowing
+            if (maxScroll > 0.0f && total > visibleCap)
             {
-                drawSoftBlackGlow(draw, histMin, histMax, kCardRounding, alpha, 24.0f, 15.0f);
-                drawSoftBlackGlow(draw, inMin, inMax, kInputRounding, alpha, 24.0f, 15.0f);
+                const float trackH = contentBottom - contentTop;
+                const float thumbRatio = clampf(static_cast<float>(visibleCap) / static_cast<float>(total), 0.12f, 1.0f);
+                const float thumbH = std::max(16.0f, trackH * thumbRatio);
+                if (interactive && trackH > thumbH)
+                {
+                    ImGui::SetCursorScreenPos(ImVec2(histMax.x - 10.f, contentTop));
+                    ImGui::InvisibleButton("##history_scroll", ImVec2(10.f, trackH));
+                    if (ImGui::IsItemActive())
+                    {
+                        const float t = (io.MousePos.y - contentTop - thumbH * 0.5f) / (trackH - thumbH);
+                        scrollDisplay_ = scrollTarget_ = maxScroll * (1.f - std::clamp(t, 0.f, 1.f));
+                    }
+                }
+                const float frac = maxScroll > 0.0f ? (1.0f - scrollDisplay_ / maxScroll) : 1.0f;
+                const float thumbY = contentTop + (trackH - thumbH) * frac;
+                draw->AddRectFilled(
+                    ImVec2(histMax.x - 5.0f, thumbY),
+                    ImVec2(histMax.x - 2.5f, thumbY + thumbH),
+                    IM_COL32(255, 255, 255, static_cast<int>(55.0f * alpha)),
+                    1.5f);
             }
         }
 
-        // Subtle left accent pill inside the input bar
-        const float pillH = std::max(12.0f, inputHeight * 0.44f);
-        const float pillY = inMin.y + (inputHeight - pillH) * 0.5f;
-        draw->AddRectFilled(
-            ImVec2(inMin.x + 8.0f, pillY),
-            ImVec2(inMin.x + 10.5f, pillY + pillH),
-            theme::AccentAtU32(inMin.x, pillY, alpha),
-            1.5f);
-
-        // Build wrapped display lines with smooth scroll & per-entry fade/slide
-        const float contentWidth = width - padX * 2.0f;
-        const float contentTop = histMin.y + padY;
-        const float contentBottom = histMax.y - padY;
-        const float lineHeight = fontSize_ + 5.0f;
-
-        std::vector<DisplayLine> lines;
-        lines.reserve(history_.size() * 2);
-        for (Entry& entry : history_)
-        {
-            layoutEntry(entry, contentWidth);
-            const float msgEase = animations_ ? easeOutCubic(entry.appear) : 1.0f;
-            const float slideX = animations_ ? -(1.0f - msgEase) * 14.0f : 0.0f;
-            const float msgAlpha = alpha * msgEase;
-            for (const auto& l : entry.lines)
-                lines.push_back(DisplayLine{&l, msgAlpha, slideX});
-        }
-
-        const int visibleCap = std::max(1, static_cast<int>((contentBottom - contentTop) / lineHeight));
-        const float maxScroll = static_cast<float>(std::max(0, static_cast<int>(lines.size()) - visibleCap));
-        scrollTarget_ = std::clamp(scrollTarget_, 0.0f, maxScroll);
-        scrollDisplay_ = std::clamp(scrollDisplay_, 0.0f, maxScroll);
-
-        const int total = static_cast<int>(lines.size());
-        const float bottomIndex = static_cast<float>(total) - scrollDisplay_;
-        const int drawEnd = std::min(total, static_cast<int>(std::ceil(bottomIndex)) + 1);
-        const int drawStart = std::max(0, static_cast<int>(std::floor(bottomIndex - static_cast<float>(visibleCap))) - 1);
-
-        draw->PushClipRect(
-            ImVec2(histMin.x + padX - 2.0f, contentTop - 2.0f),
-            ImVec2(histMax.x - padX + 2.0f, contentBottom + 2.0f),
-            true);
-
-        for (int i = drawStart; i < drawEnd; ++i)
-        {
-            const float distFromBottom = bottomIndex - static_cast<float>(i);
-            const float y = contentBottom - distFromBottom * lineHeight;
-            if (y + lineHeight < contentTop - 2.0f || y > contentBottom + 2.0f)
-                continue;
-            const DisplayLine& dl = lines[static_cast<size_t>(i)];
-            drawRuns(draw, ImVec2(histMin.x + padX + dl.slideX, y), *dl.runs, dl.alpha);
-        }
-
-        draw->PopClipRect();
-
-        // Subtle scrollbar indicator only when scrolled or overflowing
-        if (maxScroll > 0.0f && total > visibleCap)
-        {
-            const float trackH = contentBottom - contentTop;
-            const float thumbRatio = clampf(static_cast<float>(visibleCap) / static_cast<float>(total), 0.12f, 1.0f);
-            const float thumbH = std::max(16.0f, trackH * thumbRatio);
-            const float frac = maxScroll > 0.0f ? (1.0f - scrollDisplay_ / maxScroll) : 1.0f;
-            const float thumbY = contentTop + (trackH - thumbH) * frac;
-            draw->AddRectFilled(
-                ImVec2(histMax.x - 5.0f, thumbY),
-                ImVec2(histMax.x - 2.5f, thumbY + thumbH),
-                IM_COL32(255, 255, 255, static_cast<int>(55.0f * alpha)),
-                1.5f);
-        }
-
-        // Input box (only interactive while open so closing animation never holds WantTextInput)
+        // Scale just the input strip. Keep the edit state and hit testing
+        // in normal coordinates so a bounce cannot cause horizontal scrolling.
+        draw->PushClipRectFullScreen();
+        const int stripStart = draw->VtxBuffer.Size;
+        if (background_)
+            drawGlassCard(draw, inMin, inMax, kInputRounding, alpha,
+                          io.DisplaySize.x, io.DisplaySize.y, true, glow_);
+        else if (glow_)
+            drawSoftBlackGlow(draw, inMin, inMax, kInputRounding, alpha);
         if (interactive)
         {
-            ImFont* font = dx11::gameFont();
+            ImFont* font = dx11::riseFont();
             const float textH = font ? font->CalcTextSizeA(fontSize_, FLT_MAX, 0.0f, "A").y : ImGui::GetTextLineHeight();
             const float inputTextY = inMin.y + std::floor((inputHeight - textH) * 0.5f);
-            ImGui::SetCursorScreenPos(ImVec2(inMin.x + 18.0f, inputTextY));
+            ImGui::SetCursorScreenPos(ImVec2(inMin.x + padX, inputTextY));
             ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
             ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
             ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.96f, 0.99f, alpha));
+            ImGui::PushStyleColor(ImGuiCol_NavCursor, IM_COL32(0, 0, 0, 0));
+            ImGui::PushStyleColor(ImGuiCol_InputTextCursor, IM_COL32(0, 0, 0, 0));
             if (font)
                 ImGui::PushFont(font, fontSize_);
             if (focusPending_)
-            {
                 ImGui::SetKeyboardFocusHere();
-                focusPending_ = false;
-            }
-            ImGui::SetNextItemWidth(std::max(40.0f, width - 30.0f));
+            ImGui::SetNextItemWidth(std::max(40.0f, contentWidth));
             const bool submitted = ImGui::InputText(
                 "##custom_chat_input",
                 input_,
                 sizeof(input_),
                 ImGuiInputTextFlags_EnterReturnsTrue |
+                    ImGuiInputTextFlags_CallbackAlways |
                     ImGuiInputTextFlags_CallbackCharFilter |
                     ImGuiInputTextFlags_CallbackHistory,
                 &CustomChat::inputCallbackStub,
                 this);
             if (font)
                 ImGui::PopFont();
-            ImGui::PopStyleColor(2);
+            ImGui::PopStyleColor(4);
             ImGui::PopStyleVar(2);
 
+            if (ImGui::IsItemActive())
+            {
+                // ImGui positions the IME one pixel before the actual cursor.
+                // This already accounts for selection, UTF-8 and horizontal scroll.
+                const float left = inMin.x + padX;
+                const float target = std::clamp(GImGui->PlatformImeData.InputPos.x + 1.f - left,
+                                                0.f, contentWidth);
+                caretX_ = animations_ ? chatui::followCaret(caretX_, target, io.DeltaTime) : target;
+                const float pulse = animations_ ? 0.5f + 0.5f * std::sin(float(ImGui::GetTime() / 0.15)) : 1.f;
+                const float x = left + caretX_ - 1.f;
+                draw->AddRectFilled(ImVec2(x, inputTextY), ImVec2(x + 1.6f, inputTextY + textH),
+                    IM_COL32(255, 255, 255, int(255.f * alpha * pulse)));
+            }
             if (submitted)
                 sendCurrent();
             else if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
                 closePanel();
-            else
-                handleHistoryKeys(contentWidth, contentBottom - contentTop);
+            else if (!ImGui::IsItemActive() && !ImGui::IsMouseDown(0))
+                focusPending_ = true;
         }
+        if (scale != 1.f)
+        {
+            const ImVec2 center(inMin.x + width * 0.5f, inMin.y + inputHeight * 0.5f);
+            for (int i = stripStart; i < draw->VtxBuffer.Size; ++i)
+            {
+                auto& p = draw->VtxBuffer[i].pos;
+                p.x = center.x + (p.x - center.x) * scale;
+                p.y = center.y + (p.y - center.y) * scale;
+            }
+        }
+        draw->PopClipRect();
     }
     ImGui::End();
 
@@ -876,90 +831,63 @@ void CustomChat::drawHud()
         return;
 
     ImGuiIO& io = ImGui::GetIO();
-    const float width = std::min(width_, std::max(180.0f, io.DisplaySize.x - kMarginLeft * 2.0f));
-    const float padX = 11.0f;
-    const float padY = 8.0f;
+    const float width = std::min(width_, std::max(80.f, io.DisplaySize.x - kMarginLeft * 2.f));
+    const float padX = 9.0f;
+    const float padY = 6.0f;
     const float contentWidth = width - padX * 2.0f;
-    const float lineHeight = fontSize_ + 4.5f;
+    const float lineHeight = fontSize_ + 3.f;
     const int maxLines = std::max(1, static_cast<int>(std::floor(closedHeight_ / lineHeight)));
-    const double now = ImGui::GetTime();
-
+    // Include the outgoing top rows until the new ones finish scrolling in.
+    const float offset = arrivalOffset();
+    const int limit = std::min(maxLines, visibleLines_);
+    // Never pull expired messages back in when the first new line arrives.
+    const int required = limit == maxLines ? limit + static_cast<int>(std::ceil(offset)) : limit;
     std::vector<DisplayLine> activeLines;
-    activeLines.reserve(static_cast<size_t>(maxLines) + 4);
-
-    for (Entry& entry : history_)
+    for (auto e = history_.rbegin(); e != history_.rend() &&
+         static_cast<int>(activeLines.size()) < required; ++e)
     {
-        float lifeAlpha = 1.0f;
-        if (disappearMs_ > 0)
-        {
-            const double ageMs = (now - entry.time) * 1000.0;
-            if (ageMs >= disappearMs_ + 700.0)
-                continue;
-            if (ageMs > disappearMs_)
-            {
-                const float fadeT = static_cast<float>(ageMs - disappearMs_) / 700.0f;
-                lifeAlpha = 1.0f - easeOutCubic(fadeT);
-            }
-        }
-
-        const float msgEase = animations_ ? easeOutCubic(entry.appear) : 1.0f;
-        const float lineAlpha = lifeAlpha * msgEase;
-        if (lineAlpha <= 0.004f)
-            continue;
-
-        layoutEntry(entry, contentWidth);
-        const float slideX = animations_ ? -(1.0f - msgEase) * 12.0f : 0.0f;
-        for (const auto& l : entry.lines)
-            activeLines.push_back(DisplayLine{&l, lineAlpha, slideX});
+        layoutEntry(*e, contentWidth);
+        for (auto l = e->lines.rbegin(); l != e->lines.rend() &&
+             static_cast<int>(activeLines.size()) < required; ++l)
+            activeLines.push_back({&*l, 1.f});
     }
-
-    const size_t first = activeLines.size() > static_cast<size_t>(maxLines)
-        ? activeLines.size() - static_cast<size_t>(maxLines)
-        : 0;
-    const size_t visibleCount = activeLines.size() - first;
-
+    const int visibleCount = std::min(limit, static_cast<int>(activeLines.size()));
     const float targetH = visibleCount > 0
         ? static_cast<float>(visibleCount) * lineHeight + padY * 2.0f
         : 0.0f;
-    float maxLineAlpha = 0.0f;
-    for (size_t i = first; i < activeLines.size(); ++i)
-        maxLineAlpha = std::max(maxLineAlpha, activeLines[i].alpha);
-
+    const float targetAlpha = visibleCount ? 1.f : 0.f;
     if (animations_)
     {
         const float dt = std::max(0.0f, io.DeltaTime);
         const float k = 1.0f - std::exp(-dt * 14.0f);
-        if (hudHeightAnim_ <= 0.5f && targetH > 0.0f)
-            hudHeightAnim_ = targetH;
-        else
-            hudHeightAnim_ += (targetH - hudHeightAnim_) * k;
-        hudBgAlpha_ += (maxLineAlpha - hudBgAlpha_) * k;
+        hudHeightAnim_ += (targetH - hudHeightAnim_) * k;
+        hudBgAlpha_ += (targetAlpha - hudBgAlpha_) * k;
     }
     else
     {
         hudHeightAnim_ = targetH;
-        hudBgAlpha_ = maxLineAlpha;
+        hudBgAlpha_ = targetAlpha;
     }
 
     if (hudHeightAnim_ <= 2.0f || hudBgAlpha_ <= 0.004f)
         return;
 
     ImDrawList* draw = ImGui::GetForegroundDrawList();
-    const float bottomY = io.DisplaySize.y - kMarginBottom;
+    const float bottomY = io.DisplaySize.y - kMarginBottom - fontSize_ - 18.f;
     const ImVec2 boxMin(kMarginLeft, bottomY - hudHeightAnim_);
     const ImVec2 boxMax(kMarginLeft + width, bottomY);
 
     if (background_)
     {
         drawGlassCard(draw, boxMin, boxMax, kCardRounding, hudBgAlpha_,
-                      io.DisplaySize.x, io.DisplaySize.y, true, glow_, false);
+                      io.DisplaySize.x, io.DisplaySize.y, true, glow_);
     }
     else if (glow_)
     {
         drawSoftBlackGlow(draw, boxMin, boxMax, kCardRounding, hudBgAlpha_, 20.0f, 13.0f);
     }
 
-    if (visibleCount == 0)
+    if (visibleCount == 0 || hudHeightAnim_ < padY * 2.f)
         return;
 
     draw->PushClipRect(
@@ -967,86 +895,91 @@ void CustomChat::drawHud()
         ImVec2(boxMax.x - padX + 2.0f, boxMax.y - padY + 2.0f),
         true);
 
-    const float linesTop = bottomY - padY - static_cast<float>(visibleCount) * lineHeight;
-    for (size_t i = first; i < activeLines.size(); ++i)
+    for (size_t i = 0; i < activeLines.size(); ++i)
     {
-        const float y = linesTop + static_cast<float>(i - first) * lineHeight;
-        const DisplayLine& dl = activeLines[i];
-        drawRuns(draw, ImVec2(boxMin.x + padX + dl.slideX, y), *dl.runs, dl.alpha);
+        const float y = bottomY - padY - (static_cast<float>(i + 1) - offset) * lineHeight;
+        drawRuns(draw, ImVec2(boxMin.x + padX, y), *activeLines[i].runs, hudBgAlpha_);
     }
-
     draw->PopClipRect();
 }
 
 void CustomChat::onEnable()
 {
-    keygate::install();
+    nativeRoute_ = chatopen::install();
+    chatopen::setArmed(nativeRoute_ && Game::get().localFound());
     keygate::setArmed(false);
     keygate::setTBlockArmed(false);
     tWasDown_ = (GetAsyncKeyState('T') & 0x8000) != 0;
-    openKeyWasDown_ = (openKey_ > 0 && openKey_ < 256)
-        ? ((GetAsyncKeyState(openKey_) & 0x8000) != 0)
-        : false;
+}
+
+void CustomChat::onShutdown()
+{
+    onDisable();
+    chatopen::uninstall();
 }
 
 void CustomChat::onDisable()
 {
+    chatopen::setArmed(false);
     closePanel();
     keygate::setTBlockArmed(false);
     keygate::setArmed(false);
     openAnim_ = 0.0f;
     hudHeightAnim_ = 0.0f;
     hudBgAlpha_ = 0.0f;
-    recentKeys_.clear();
-    frameSeen_.clear();
+    visibleLines_ = 0;
+    incomingLines_ = 0.f;
 }
 
 void CustomChat::onFrame(float dt)
 {
     const bool hasLocalPlayer = Game::get().localFound();
     const bool gameScreen = !hasLocalPlayer || !input::windowActive() ||
-                            menu::visible() || cursorCurrentlyVisible() ||
+                            menu::uiOwnsInput() || cursorCurrentlyVisible() ||
                             Game::get().client().chatOpen();
 
-    keygate::setTBlockArmed(!gameScreen);
+    chatopen::setArmed(nativeRoute_ && hasLocalPlayer);
+    keygate::setTBlockArmed(!nativeRoute_ && !gameScreen);
+    const auto request = chatopen::consume();
+    if (request != chatopen::Request::None && !open_ &&
+        hasLocalPlayer && input::windowActive() && !menu::uiOwnsInput())
+    {
+        openPanel();
+        if (request == chatopen::Request::Command)
+        {
+            input_[0] = '/';
+            input_[1] = 0;
+        }
+    }
 
     const bool tDown = (GetAsyncKeyState('T') & 0x8000) != 0;
-    if (!gameScreen && tDown && !tWasDown_ && !open_ && !pickKey_)
+    if (!nativeRoute_ && !gameScreen && tDown && !tWasDown_ && !open_)
         openPanel();
     tWasDown_ = tDown;
 
-    if (openKey_ > 0 && openKey_ < 256 && openKey_ != 'T')
-    {
-        const bool down = (GetAsyncKeyState(openKey_) & 0x8000) != 0;
-        if (!gameScreen && down && !openKeyWasDown_ && !open_ && !pickKey_)
-            openPanel();
-        openKeyWasDown_ = down;
-    }
-
-    if (open_ && (menu::visible() || !hasLocalPlayer))
+    if (open_ && (menu::visible() || menu::hudEditing() || !hasLocalPlayer ||
+                  !input::windowActive() || Game::get().client().chatOpen()))
         closePanel();
 
-    drainChat();
+    if (!Game::get().client().chatOpen())
+        drainChat();
 
-    const float step = 1.0f - std::exp(-std::max(0.0f, dt) * 14.0f);
-    const float targetOpen = open_ ? 1.0f : 0.0f;
-
+    if (disappearMs_ > 0 && visibleLines_ > 0 && ImGui::GetTime() >= nextHide_)
+    {
+        --visibleLines_;
+        nextHide_ = ImGui::GetTime() + disappearMs_ / 1000.0;
+    }
+    stripTime_ += std::max(dt, 0.f);
     if (animations_)
     {
-        openAnim_ += (targetOpen - openAnim_) * step;
-        scrollDisplay_ += (scrollTarget_ - scrollDisplay_) * step;
-        for (Entry& entry : history_)
-        {
-            if (entry.appear < 1.0f)
-                entry.appear = std::min(1.0f, entry.appear + (1.0f - entry.appear) * step + dt * 2.5f);
-        }
+        openAnim_ = std::clamp(openAnim_ + (open_ ? dt : -dt) / 0.4f, 0.f, 1.f);
+        scrollDisplay_ += (scrollTarget_ - scrollDisplay_) * (1.f - std::exp(-14.f * dt));
     }
     else
     {
-        openAnim_ = targetOpen;
+        openAnim_ = open_ ? 1.f : 0.f;
         scrollDisplay_ = scrollTarget_;
-        for (Entry& entry : history_)
-            entry.appear = 1.0f;
+        incomingLines_ = 0.f;
     }
 }
 
@@ -1056,10 +989,11 @@ void CustomChat::onRender()
     if (io.DisplaySize.x <= 1.0f || io.DisplaySize.y <= 1.0f)
         return;
 
-    if (open_ || openAnim_ > 0.01f)
+    if (open_ || (animations_ && stripTime_ < 0.30f && openAnim_ > 0.f))
     {
         drawPanel(openAnim_, open_);
-        return;
+        if (open_)
+            return;
     }
 
     if (!menu::visible() && !menu::hudEditing() && !Game::get().client().chatOpen())
@@ -1069,6 +1003,7 @@ void CustomChat::onRender()
 void CustomChat::drawSettings()
 {
     widgets::CSlider("Font Size##customchat", &fontSize_, 11.0f, 26.0f, "%.0f");
+    fontSize_ = std::round(fontSize_);
     widgets::CSlider("Width##customchat", &width_, 240.0f, 720.0f, "%.0f");
     widgets::CSlider("Panel Height##customchat", &panelHeight_, 140.0f, 420.0f, "%.0f");
     widgets::CSlider("Closed History##customchat", &closedHeight_, 40.0f, 320.0f, "%.0f");
@@ -1081,30 +1016,11 @@ void CustomChat::drawSettings()
     widgets::Checkbox("Text Shadow##customchat", &shadow_);
     widgets::Checkbox("Stack Duplicates##customchat", &stackDuplicates_);
 
-    ImGui::Text("Open Key: %s", keyName(openKey_));
-    ImGui::SameLine();
-    if (ImGui::Button(pickKey_ ? "Press a key...##customchat" : "Set##customchat"))
-        pickKey_ = true;
-    if (pickKey_)
-    {
-        for (int key = 1; key < 256; ++key)
-        {
-            if (key == VK_LBUTTON || key == VK_RBUTTON || key == VK_MBUTTON || key == VK_INSERT)
-                continue;
-            if (GetAsyncKeyState(key) & 0x8000)
-            {
-                openKey_ = key == VK_ESCAPE ? 0 : key;
-                pickKey_ = false;
-                break;
-            }
-        }
-    }
-
     if (ImGui::Button("Clear History##customchat"))
     {
         history_.clear();
-        recentKeys_.clear();
-        frameSeen_.clear();
+        visibleLines_ = 0;
+        incomingLines_ = 0.f;
         hudHeightAnim_ = 0.0f;
         hudBgAlpha_ = 0.0f;
     }
@@ -1123,9 +1039,7 @@ nlohmann::json CustomChat::saveSettings() const
         {"background", background_},
         {"glow", glow_},
         {"shadow", shadow_},
-        {"stackDuplicates", stackDuplicates_},
-        {"openKey", openKey_},
-        {"openKeyVersion", 5}
+        {"stackDuplicates", stackDuplicates_}
     };
 }
 
@@ -1142,17 +1056,12 @@ void CustomChat::loadSettings(const nlohmann::json& j)
     glow_ = j.value("glow", glow_);
     shadow_ = j.value("shadow", shadow_);
     stackDuplicates_ = j.value("stackDuplicates", stackDuplicates_);
-    openKey_ = j.value("openKey", openKey_);
-    if (j.value("openKeyVersion", 0) < 3 && openKey_ == 'Y')
-        openKey_ = 'T';
-
-    fontSize_ = clampf(fontSize_, 11.0f, 26.0f);
+    fontSize_ = std::round(clampf(fontSize_, 11.0f, 26.0f));
     width_ = clampf(width_, 240.0f, 720.0f);
     panelHeight_ = clampf(panelHeight_, 140.0f, 420.0f);
     closedHeight_ = clampf(closedHeight_, 40.0f, 320.0f);
     historySize_ = std::clamp(historySize_, 50, 1000);
     disappearMs_ = std::clamp(disappearMs_, 0, 10000);
-    openKey_ = (openKey_ > 0 && openKey_ < 256) ? openKey_ : 0;
 }
 
 MC_REGISTER_MODULE(CustomChat);

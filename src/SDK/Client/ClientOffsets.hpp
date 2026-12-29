@@ -82,8 +82,9 @@ namespace chat
 {
     constexpr uintptr_t MessageSize = 112;
     constexpr uintptr_t MsgType = 0x00;
-    constexpr uintptr_t MsgSourceName = 0x08;
-    constexpr uintptr_t MsgVariant = 0x28;
+    // sub_1400C90B0 copies the body, then the sender, then builds <sender> body.
+    constexpr uintptr_t MsgVariant = 0x08;
+    constexpr uintptr_t MsgSourceName = 0x28;
     constexpr uintptr_t MsgText = 0x48;
 }
 
