@@ -330,10 +330,73 @@ camera shake paths:
   NoHurtCam scales only those three rotation angles from 0% (suppressed) to
   100% (native strength) inside Animations' shared matrix-rotate detour. The
   hook is shared because MinHook permits only one detour per target function.
+- The same routine uses `Actor+0x224` (remaining hurt timer), `+0x228`
+  (duration) and `+0x22C` (impact direction). The impact roll is a sine-table
+  lookup of `pow(((timer - renderAlpha) / duration), 4)` multiplied by `-14`.
+  `HurtEffects::cameraHurtAngles` mirrors that calculation for the SDK's
+  fallback world-to-screen projection; therefore NoHurtCam's strength also
+  controls ESP/NameTags when the native matrix is captured only as a pose.
+
+## View Bobbing module (0.15.10.0)
+
+Additional `/mcp` queries through `curl.exe` identified the native bobbing
+split:
+
+- `sub_140420970` serializes the byte at `Options+0xD0` as `bobView`; the
+  adjacent `Options+0xD1` is `limitFramerate`. This is the active
+  `Options::viewBobbing` flag used by the module's prerequisite check.
+- `sub_140313E80` (RVA `0x313E80`) is called from the LevelRenderer camera
+  pipeline (`sub_140313760`) and applies the camera's movement bob through
+  MatrixStack translate/rotate calls. It is independent from the held-item
+  chain in `sub_1402FB690`, whose first-person transforms begin at the calls
+  around `0x2FBB82`–`0x2FBC3B`.
+- Returning from `sub_140313E80` is unsafe because the routine also updates
+  movement-bob state consumed by the hand renderer. View Bobbing therefore
+  keeps the helper running and suppresses only its verified MatrixStack call
+  sites (`0x313FD3`, `0x313FFE`, `0x314040`, `0x31405A`) on the camera stack
+  (`qword_140FDD878 - 0x40`) when `Only hand bobbing` is enabled. The item
+  stack remains untouched. If
+  `Options::viewBobbing` is false, the module refuses activation and asks the
+  user to enable the native option.
 
 The addresses and layouts are centralized in `SDK/Engine/Memory/FunctionRvas.hpp`
 and `SDK/Entity/ActorOffsets.hpp`; the modules contain no game RVAs or raw
 actor offsets.
+
+## First-person camera pose correction (0.15.10.0)
+
+IDA decompilation of `sub_1403142C0` (RVA `0x3142C0`), called by the camera
+pipeline, shows that first-person camera interpolation uses the actor's native
+render frame rather than the AABB position used by the old overlay fallback:
+
+- `Actor+0x0C/+0x10/+0x14` are interpolated against `+0x24/+0x28/+0x2C` with
+  the `renderAlpha` argument.
+- Camera pitch/yaw are interpolated from `Actor+0x3C/+0x40` against
+  `Actor+0x44/+0x48` with the same alpha.
+- The camera branch uses `Actor+0xE4` for the eye-height adjustment and applies
+  the crouch drop before the matrix is finalized.
+- `sub_1403140A0` computes the effective native FOV, including the option FOV
+  and the renderer's movement/FOV interpolation.
+
+The SDK now mirrors this native first-person pose stage for world-to-screen.
+Third-person views continue using the captured native matrix pose/fallback
+orbit path, while first person no longer uses `smooth::interp`, AABB feet, or
+the non-interpolated `Actor::yaw()/pitch()` values.
+
+The native MatrixStack is intentionally not used directly by the normal overlay
+projection: its depth convention changes across camera branches and could put
+all ESP/NameTags behind the clip plane at specific view angles. The SDK extracts
+the native position, rotation and roll, then rebuilds a stable view matrix. The
+direct MatrixStack path remains available only through the explicit
+`g_useNativeWorldToView` compatibility switch.
+
+The same IDA function (`sub_1403140A0`) computes the final FOV as the option FOV
+multiplied by the interpolated renderer modifier (`+0x1758/+0x175C`), plus the
+interpolated final-FOV offset (`+0x1760/+0x1764`). The overlay now mirrors this
+formula instead of reading the unrelated renderer field at `+0x1748`. First
+person also consumes the captured native MatrixStack when its depth convention
+passes the forward/behind validation, with an automatic Z-sign conversion for
+the GLM projection.
 
 ## Start menu and PlayScreen collections (0.15.10.0)
 
@@ -481,3 +544,183 @@ Additional IDA trace:
 Do not revive the old `ActorPick` RVA or patch the `+0x160` consumer as though
 it were the picker. The current implementation uses the requested shared-float
 fallback; its effect on player attack range still requires in-game validation.
+
+## AutoGapple and FastEat use timer (0.15.10.0)
+
+Focused read-only IDA queries were sent through the documented `curl.exe` JSON-RPC
+endpoint at `http://127.0.0.1:13337/mcp`.
+
+- `GameMode::useItem` is `sub_140511700` (vtable slot 11). It invokes the held
+  `ItemStack` use virtual at `Item* + 0xF0` and, in network mode, serializes the
+  use packet through the active sender. Its boolean result reports a stack change,
+  not whether a food-use animation started.
+- The food-use path reaches `sub_1404FD2D0` (RVA `0x4FD2D0`) with
+  `(Actor*, ItemStack*, duration)`. It copies the active stack into the actor's
+  use state and writes the duration to `Actor + 0xF78`.
+- The duration passed by the food caller is read from `Item* + 0x60` in
+  `sub_140544E10`.
+- The actor tick in `sub_140264650` decrements `Actor + 0xF78` each tick. When the
+  value reaches zero it performs the native completion path: offline it calls the
+  actor completion virtual; online it sends `VEntityEventPacket` event `9`, then
+  clears the use state through `sub_1404FD390`.
+
+The AutoGapple bug was therefore local state cancellation: it called the correct
+`GameMode::useItem` route but immediately restored the visible hotbar slot. On the
+next actor tick the active stack no longer matched the stack saved at `Actor +
+0xF58`, so the native use cycle was aborted. The fix keeps both slot fields on the
+apple until completion and restores the original slot afterward; a manual hotbar
+change is respected and synchronized instead.
+
+FastEat uses only the confirmed `Actor + 0xF78` counter. It reduces the counter for
+food IDs and lets the native tick perform completion, item consumption and the
+server event. It does not construct a duplicate use packet or call the completion
+routine directly.
+
+### AutoGapple packet sender correction
+
+The in-game AutoGapple test reached the apple path but reported
+`MobEquipment packet could not be sent`. IDA's actor-tick decompile
+(`sub_140264650`) shows that the native `MobEquipmentPacket` is dispatched
+through `Actor + 0xF80` (`a1 + 3968`), using the actor's own sender slot 2. The
+manual helper was using the client connector sender instead, which can resolve
+to an unavailable or abstract sender in this build. The runtime trace then
+showed a more serious issue: the `GameMode` object's
+`this + 0x08` sender is `-1` in the server session, and `sub_140511700` crashes
+at its send call (`RVA 0x5117BA`). AutoGapple therefore does not call
+`GameMode::useItem` on this path. It builds the confirmed no-block
+`UseItemPacket` with `sub_140510270`, sends it through the working gameplay
+sender, and starts the local native use state with `sub_1404FD2D0`. This keeps
+the server packet and vanilla completion path without dereferencing the invalid
+GameMode sender.
+
+## Sprint / OmniSprint (0.15.10.0)
+
+The Sprint module was renamed from AutoSprint. The native routine used by the
+module is `sub_140225B30` (RVA `0x225B30`), the MoveInputHandler update path.
+IDA confirmed the existing sprint-state read at `0x140225B44`:
+
+```asm
+movzx eax, byte ptr [rcx+63h]
+mov   [rcx+41h], al
+```
+
+The module keeps forcing that state to `6`. The same routine normalizes the
+movement vector at `+0x70/+0x74`, computes its dot product with the view basis,
+and rejects sprint when the result is below `0.5`:
+
+```asm
+comiss xmm1, flt_140B5261C
+jb     loc_140225D0B
+```
+
+The conditional branch is at `0x140225CAE`, `0x16A` bytes after the signature.
+That branch is not the final sprint output: the routine clears
+`MoveInputHandler + 0x47` at entry and writes it to `1` only after all of these
+checks. The previous OmniSprint implementation changed that `JB` to `JMP`, but
+the native routine could still leave the final output cleared.
+
+The fixed implementation hooks the return of `sub_140225B30` and, only in Omni
+mode, sets `MoveInputHandler + 0x47 = 1` when the native movement vector is
+non-zero and the native sneak/flying-down flags are clear. This acts on the
+actual sprint result consumed by the local-player movement path, while Legit
+leaves the native forward-direction gate untouched.
+
+The sprint-state cave also reconstructs the original `LocalPlayer` vtable load
+that occupied the bytes overwritten by the old patch; this avoids leaving the
+native routine's `RBP` comparison value uninitialized.
+
+## UnlockFPS and FPSHud (0.15.10.0, DX11 x64)
+
+Static results from local IDA MCP via curl, using `disasm`, `xrefs_to` and
+`get_bytes` with image base `0x140000000`.
+
+- `sub_1407A1EA0` reads the pointer at `0x140EBBEF8` at `0x1407A1F23`.
+  When byte `+0x30` equals one, `0x1407A1F3E` calls vtable offset `0x40`
+  with sync 1 and flags 0. Otherwise `0x1407A1F7F` calls offset `0xB0`
+  with sync 0, flags 0 or 0x200 and a DXGI_PRESENT_PARAMETERS pointer.
+  `0x140048D0A` tests the same byte for the FPS debug label.
+  This is separate from the serialized option `Options+0xD1`.
+- The Windows SDK header `dxgi1_2.h` confirms Present at slot 8 and
+  Present1 at slot 22. Slot 28 is GetRotation. The test in
+  `tests/FrameStats.cpp` checks the Present1 offset against the SDK.
+- `sub_1406E3BC0` binds `sub_1406E4AA0` at `0x1406E41DB` and calls the
+  CompositionTarget registration helper `sub_1406E6AE0` at `0x1406E4210`.
+  The callback checks `[self+0xF8]->+0x20` and jumps to `sub_1406B7D10`,
+  which locks the render state around `sub_1406B8330`. Extra XAML frames
+  reuse that callback synchronously, only in a foreground world when the
+  preceding call produced one successful presentation on the same thread.
+  The scheduler reserves time for the dispatcher and stops on a failed frame.
+
+For runtime verification, compare FPSHud in the same scene with UnlockFPS
+off, on, and on with Extra XAML frames disabled. Check `[UnlockFPS]` for
+the API, sync interval, flags, result and any extra XAML frame accepted.
+Check input, tick speed, alt-tab and switching worlds. FPSHud reports
+successful DXGI submissions over a half-second window. The compositor may
+display fewer frames. Static inspection alone cannot establish the actual
+frame rate on a given system.
+
+The 2026-12-29 session at 10:14-10:17 confirmed native vsync=1 on entry,
+Present1 with sync=0 and result S_OK while enabled, and an extra accepted
+frame at a 16.82 ms callback interval. Most in-world samples were 76-90 FPS
+versus 60 FPS at re-enable. The initial 14 ms budget required a first frame
+under 7 ms to start the second. FrameBudget now smooths the callback period
+and estimates additional work from the measured cost of extra renders.
+During extra renders only, the HUD can reuse a filtered backdrop younger
+than 17 ms. Menu transitions, motion blur and the proxy bypass this cache.
+The log fields `overlay` and `present` report average elapsed CPU time
+including any waits in those paths. They are not GPU timestamps. Compare
+`extra` against `samples` over the same interval to evaluate scheduling.
+
+### Rise HUD blur with MotionBlur enabled
+
+At 10:22:29 the previous build reported 871 submissions over roughly ten
+seconds, 2.22 ms in the overlay and 5.22 ms in Present. The next interval,
+which included the native UI, reported 1390 submissions, 1.86 ms and
+2.31 ms. The log showed no readable backdrop source while the native UI
+was open. Rise had been using two 25-sample full-resolution passes during
+gameplay, even for small widgets. MotionBlur also prevented backdrop reuse.
+
+UnlockFPS now offers `Optimize HUD blur`. Only the Rise backdrop is filtered
+at quarter width and height, with the same nominal 36-pixel radius. The
+client menu keeps the full-size path. A recent filtered backdrop can be
+reused independently of the fresh MotionBlur source. Current and Adaptive
+rotate their history textures instead of copying the result into history.
+Use `[UnlockFPS] GPU` to compare valid asynchronous GPU timing samples for
+the same screen and extra-frame state. The effects span includes the
+backdrop and motion processing. The draw span includes overlay composition.
+
+Standalone test from the project root in a Visual Studio developer shell:
+
+```powershell
+cl.exe /nologo /std:c++20 /EHsc /O2 /DNOMINMAX /I src /Fo:build/ /Fe:build/RiseBlurTiming.exe tests/RiseBlurTiming.cpp src/Render/BlurHelper/BlurShaders.cpp src/Render/BlurHelper/BlurPasses.cpp d3d11.lib d3dcompiler.lib
+& ./build/RiseBlurTiming.exe
+```
+
+At 1920x980, three runs of 60 iterations per path measured mean completion
+times of 7.22 ms vs 0.76 ms for the isolated Rise passes. This uses an
+offscreen pattern and a completion event per batch. It excludes the game,
+MotionBlur and Present. Verify the actual FPS in the same world and view.
+
+### Max FPS and click timing
+
+In the 10:50:21–10:50:31 interval, the previous build reported 1186
+submissions, including 587 extra frames. The following ten seconds had
+1189 submissions and 590 extra frames despite much less pointer activity.
+Ten-second totals cannot identify a single delayed click.
+
+With UnlockFPS active, hidden-cursor gameplay skips UI pointer hit testing
+and ImGui button events. The SDK still samples mouse buttons, configured
+binds, held keys and movement keys every frame. Native input is unchanged.
+The Max FPS setting defaults on. It suspends backdrop and temporal blur
+in gameplay, preserves their configuration and resumes effects in menus.
+The XAML scheduler can start a borderline frame with at most 2 ms of
+predicted overrun, backing off after a missed callback. A slow frame may
+take longer than predicted.
+
+Compare `[UnlockFPS] gameplay=click` and `gameplay=other` for the same scene.
+The mean and peak fields are intervals between successful presentations.
+The overlay field measures CPU time inside Azyre. A click sample indicates
+a press observed since the previous poll, not an exact input latency.
+Multiple presses in one interval are counted as a single affected frame.
+Run `tests/FrameReads.cpp` under /O2 to check held-button transitions and
+rapid presses. `tests/FrameStats.cpp` covers frame scheduling and recovery.
