@@ -4,6 +4,7 @@
 #include "GUI/Widgets.hpp"
 #include "Framework/Math.hpp"
 #include "GUI/Menu.hpp"
+#include "Input/KeySnapshot.hpp"
 #include "Features/HudRegistry.hpp"
 #include "Render/BlurHelper/BlurHelper.hpp"
 #include <imgui.h>
@@ -15,7 +16,7 @@ namespace {
 
 bool keyDown(int vk)
 {
-    return (GetAsyncKeyState(vk) & 0x8000) != 0;
+    return input::frameKeys().down(vk);
 }
 
 ImU32 hueColor(float h, float s, float v, float a)
@@ -103,7 +104,7 @@ void Keystrokes::onRender()
     // Blur disponible (mismo patron que ArrayList)
     bool hasBlur = blur::wanted() && blur::ready() && blur::srv();
     ImDrawList* dl = ImGui::GetForegroundDrawList();
-    float hue = ImGui::GetTime() * 0.1f;
+    float hue = static_cast<float>(ImGui::GetTime() * 0.1);
 
     // Helper lambda para dibujar una tecla individual
     auto drawKey = [&](const ImVec2& pos, const ImVec2& size, const char* label, float anim,

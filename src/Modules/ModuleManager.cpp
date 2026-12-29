@@ -4,6 +4,7 @@
 #include "Config/Config.hpp"
 #include "Framework/Log.hpp"
 #include "Input/WheelHook.hpp"
+#include "Input/KeySnapshot.hpp"
 #include "SDK/Core/Game.hpp"
 
 #include <imgui.h>
@@ -290,18 +291,7 @@ void ModuleManager::setBinding(Module* m)
 
 void ModuleManager::handleKeybinds()
 {
-    static bool wasDown[256] = {};
-    bool edge[256] = {};
-    bool up[256] = {};
-    bool down[256] = {};
-
-    for (int k = 0; k < 256; ++k)
-    {
-        down[k] = (GetAsyncKeyState(k) & 0x8000) != 0;
-        edge[k] = down[k] && !wasDown[k];
-        up[k] = !down[k] && wasDown[k];
-        wasDown[k] = down[k];
-    }
+    const auto& keys = input::frameKeys();
 
     // Vanilla chat is outside ImGui, so WantTextInput is not sufficient. The
     // client screen stack is checked without virtual dispatch; while the
@@ -313,7 +303,7 @@ void ModuleManager::handleKeybinds()
         if (binding_)
         {
             for (int k = 0; k < 256; ++k)
-                bindPrev_[k] = down[k];
+                bindPrev_[k] = keys.down(k);
         }
         return;
     }
@@ -325,11 +315,11 @@ void ModuleManager::handleKeybinds()
             if (k == VK_LBUTTON || k == VK_RBUTTON || k == VK_MBUTTON ||
                 k == VK_XBUTTON1 || k == VK_XBUTTON2)
             {
-                bindPrev_[k] = (GetAsyncKeyState(k) & 0x8000) != 0;
+                bindPrev_[k] = keys.down(k);
                 continue;
             }
 
-            bool down = (GetAsyncKeyState(k) & 0x8000) != 0;
+            bool down = keys.down(k);
             bool pressed = down && !bindPrev_[k];
             bindPrev_[k] = down;
             if (pressed && k != VK_INSERT)
@@ -357,10 +347,10 @@ void ModuleManager::handleKeybinds()
             continue;
         if (m->holdToActivate())
         {
-            if (edge[key] || up[key])
-                m->setEnabled(down[key]);
+            if (keys.pressed(key) || keys.released(key))
+                m->setEnabled(keys.down(key));
         }
-        else if (edge[key])
+        else if (keys.pressed(key))
             m->toggle();
     }
 }

@@ -1,8 +1,11 @@
 #include "InputSystem.hpp"
+#include "KeySnapshot.hpp"
 
 #include "Framework/Log.hpp"
 #include "GUI/Menu.hpp"
 #include "Input/WheelHook.hpp"
+#include "Modules/ModuleManager.hpp"
+#include "Render/DX11.hpp"
 #include "SDK/Core/Game.hpp"
 #include "SDK/UI/Hooks/KeyGateHook.hpp"
 
@@ -45,6 +48,10 @@ static ImVec2 g_lastValidMouse(-FLT_MAX, -FLT_MAX);
 // pantallas nativas) y con el se pierde el scroll. Con este HWND la posicion se
 // resuelve SIEMPRE que el cursor este dentro de la ventana del cliente.
 static HWND g_gameWindow = nullptr;
+static KeySnapshot g_frameKeys;
+static std::atomic<unsigned> g_mousePresses{0};
+
+const KeySnapshot& frameKeys() { return g_frameKeys; }
 
 static HWND ResolveGameWindow()
 {
@@ -341,7 +348,10 @@ void init()
                                             { g_keyEvents++; });
 
         g_tokens.pointerPressed = g_coreWindow.PointerPressed([&](CoreWindow const&, PointerEventArgs const&)
-                                                               { g_pointerEvents++; });
+        {
+            ++g_pointerEvents;
+            g_mousePresses.fetch_add(1, std::memory_order_relaxed);
+        });
 
         g_tokens.pointerReleased = g_coreWindow.PointerReleased([&](CoreWindow const&, PointerEventArgs const&)
                                                                  { g_pointerEvents++; });
@@ -569,10 +579,15 @@ void updateFrame()
                mc::menu::hudEditing() ? 1 : 0, mc::menu::uiCapture() ? 1 : 0);
     }
 
+    const bool wantChars = uiOwns || io.WantTextInput || keygate::shouldCaptureKeyboard();
+    const bool gameplay = dx11::unlockFps() && Game::get().localFound() &&
+        !realVisible && !wantChars && !ModuleManager::get().binding() &&
+        menu::animationAlpha() <= 0.001f;
+
     POINT p{};
     bool posValid = false;
     float cursorScaleX = 1.0f, cursorScaleY = 1.0f;
-    if (GetCursorPos(&p))
+    if (!gameplay && GetCursorPos(&p))
     {
         HWND under = WindowFromPoint(p);
         HWND consoleWnd = GetConsoleWindow();
@@ -602,9 +617,14 @@ void updateFrame()
     // Segunda pasada: si WindowFromPoint no resolvio al proceso se prueba con el
     // HWND del propio CoreWindow. Fuera de mundo el host de UWP responde por el
     // cursor y sin esto no hay hover ni scroll aunque el cliente este en foco.
-    if (!posValid)
+    // Some UWP hosts never expose a top-level CoreWindow. Do not enumerate
+    // desktop windows for every failed lookup during captured gameplay.
+    static ULONGLONG retryWindowAt = 0;
+    if (!gameplay && !posValid && (uiOwns || realVisible || g_gameWindow || GetTickCount64() >= retryWindowAt))
     {
         HWND game = ResolveGameWindow();
+        if (!game)
+            retryWindowAt = GetTickCount64() + 250;
         if (game && IsWindowVisible(game))
         {
             POINT cp{};
@@ -672,6 +692,8 @@ void updateFrame()
     // ImGui's modern input queue owns mouse state. Direct writes to
     // io.MousePos/MouseDown are not reliable with the 1.92 backend and can
     // leave every custom control visually present but impossible to click.
+    if (gameplay)
+        mousePos = ImVec2(-FLT_MAX, -FLT_MAX);
     io.AddMousePosEvent(mousePos.x, mousePos.y);
 
     if (posValid)
@@ -679,17 +701,48 @@ void updateFrame()
         g_lastValidMouse = ImVec2((float)p.x, (float)p.y);
     }
 
+    // Never drop a gameplay keybind or release, even between XAML callbacks.
+    // Only the text editor and key picker need all 256 virtual keys.
+    bool poll[256]{};
+    if (gameplay)
+    {
+        for (const auto& mod : ModuleManager::get().all())
+        {
+            const int k = mod->keybind();
+            if (k > 0 && k < 256)
+                poll[k] = true;
+        }
+        for (int k : {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2,
+                      VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN, VK_SPACE,
+                      VK_INSERT, VK_F9, VK_F10, VK_F11, int('W'), int('A'), int('S'), int('D')})
+            poll[k] = true;
+    }
+    for (int vk = 0; vk < 256; ++vk)
+    {
+        const bool sample = !gameplay || poll[vk] || g_frameKeys.down(vk);
+        g_frameKeys.update(vk, sample && (GetAsyncKeyState(vk) & 0x8000) != 0);
+    }
+
     static constexpr int mouseVirtualKeys[] = {
         VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2,
     };
-    static bool mouseWasDown[std::size(mouseVirtualKeys)]{};
+    static bool sentDown[std::size(mouseVirtualKeys)]{};
+    static unsigned lastPresses = 0;
+    const unsigned presses = g_mousePresses.load(std::memory_order_relaxed);
+    g_frameKeys.gameplay = gameplay;
+    g_frameKeys.mousePress = presses != lastPresses || g_frameKeys.pressed(VK_LBUTTON) ||
+                             g_frameKeys.pressed(VK_RBUTTON);
+    lastPresses = presses;
     for (int button = 0; button < static_cast<int>(std::size(mouseVirtualKeys)); ++button)
     {
-        const bool down = (GetAsyncKeyState(mouseVirtualKeys[button]) & 0x8000) != 0;
-        if (down != mouseWasDown[button])
+        const int vk = mouseVirtualKeys[button];
+        // A gameplay click belongs to Bedrock. Do not queue it again for a
+        // hidden ImGui window or synthesize a press when a menu opens mid-hold.
+        const bool deliver = g_frameKeys.uiButton(vk, sentDown[button]);
+        if (sentDown[button] != deliver)
         {
-            io.AddMouseButtonEvent(button, down);
-            mouseWasDown[button] = down;
+            io.AddMouseButtonEvent(button, deliver);
+            sentDown[button] = deliver;
         }
     }
 
@@ -737,14 +790,11 @@ void updateFrame()
 
     io.MouseDrawCursor = false;
 
-    io.KeyCtrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
-    io.KeyShift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
-    io.KeyAlt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
-    io.KeySuper = (GetAsyncKeyState(VK_LWIN) & 0x8000) != 0 || (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0;
+    io.KeyCtrl = g_frameKeys.down(VK_CONTROL);
+    io.KeyShift = g_frameKeys.down(VK_SHIFT);
+    io.KeyAlt = g_frameKeys.down(VK_MENU);
+    io.KeySuper = g_frameKeys.down(VK_LWIN) || g_frameKeys.down(VK_RWIN);
 
-    static bool keyWasDown[256] = {};
-    const bool wantChars = uiOwns || io.WantTextInput ||
-                           keygate::shouldCaptureKeyboard();
     BYTE keyboardState[256];
     bool ksBuilt = false;
     HKL layout = nullptr;
@@ -754,10 +804,10 @@ void updateFrame()
         if (i >= VK_F13 && i <= VK_F24)
             continue;
 
-        bool down = (GetAsyncKeyState(i) & 0x8000) != 0;
-        bool pressed = down && !keyWasDown[i];
-        bool released = !down && keyWasDown[i];
-        keyWasDown[i] = down;
+        const bool pressed = g_frameKeys.pressed(i);
+        const bool released = g_frameKeys.released(i);
+        if (!pressed && !released)
+            continue;
 
         ImGuiKey imKey = MapVkToImGuiKey(i);
         if (imKey != ImGuiKey_None)
@@ -768,7 +818,8 @@ void updateFrame()
                 io.AddKeyEvent(imKey, false);
         }
 
-        if (pressed && wantChars && i != VK_SHIFT && i != VK_CONTROL && i != VK_MENU && i != VK_LWIN && i != VK_RWIN)
+        if (pressed && wantChars && i > VK_XBUTTON2 &&
+            i != VK_SHIFT && i != VK_CONTROL && i != VK_MENU && i != VK_LWIN && i != VK_RWIN)
         {
             if (!ksBuilt)
             {
@@ -799,6 +850,14 @@ void updateFrame()
 void refreshUiCapture()
 {
     const bool owns = mc::menu::uiOwnsInput();
+    // Baseline previously unpolled keys when chat takes focus. A key typed
+    // on the very next frame should still be delivered immediately.
+    if (owns && !lastUiOwns && g_frameKeys.gameplay)
+    {
+        for (int k = VK_XBUTTON2 + 1; k < 256; ++k)
+            if (!g_frameKeys.down(k) && (GetAsyncKeyState(k) & 0x8000))
+                g_frameKeys.seedHeld(k);
+    }
     lastUiOwns = owns;
 }
 

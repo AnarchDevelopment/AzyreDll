@@ -1,4 +1,5 @@
 #include "Memory.hpp"
+#include "FrameReads.hpp"
 
 #include "Log.hpp"
 
@@ -9,6 +10,11 @@
 #include <vector>
 
 namespace mc::mem {
+
+static thread_local FrameReads* activeReads = nullptr;
+
+FrameReads::FrameReads() : previous_(activeReads) { activeReads = this; }
+FrameReads::~FrameReads() { activeReads = previous_; }
 
 struct ModuleInfo
 {
@@ -50,7 +56,7 @@ uintptr_t resolve(uintptr_t rva)
 
 bool isReadable(uintptr_t addr, size_t len)
 {
-    if (!addr || !len)
+    if (!addr || !len || len > UINTPTR_MAX - addr)
         return false;
 
     uintptr_t cur = addr;
@@ -93,8 +99,28 @@ static bool safeMemcpy(void* dst, const void* src, size_t len)
 
 bool rawRead(void* dst, uintptr_t src, size_t len)
 {
-    if (!dst || !src)
+    if (!dst || !src || !len)
         return false;
+    // Windows x64 pages are 4 KiB. Cross-page copies still validate the
+    // complete range. A collision just replaces the previous page check.
+    if (activeReads && src >= 0x10000 && len <= 4096 - (src & 4095))
+    {
+        const uintptr_t page = src >> 12;
+        auto& slot = activeReads->pages_[(page ^ (page >> 8)) & 255];
+        if (slot != page)
+        {
+            ++activeReads->misses;
+            if (!isReadable(src, len))
+                return false;
+            slot = page;
+        }
+        else
+            ++activeReads->hits;
+        if (safeMemcpy(dst, reinterpret_cast<const void*>(src), len))
+            return true;
+        slot = 0;
+        return false;
+    }
     if (!isReadable(src, len))
         return false;
     return safeMemcpy(dst, reinterpret_cast<void*>(src), len);
