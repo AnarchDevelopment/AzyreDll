@@ -16,10 +16,13 @@ public:
     void loadSettings(const nlohmann::json& j) override;
 
 private:
-    int style_ = 0;         // 0 = Azyre, 1 = Typical, 2 = Solstice, 3 = Rise, 4 = Aurora
+    int style_ = 0;         // 0 = Azyre, 1 = Typical, 2 = Solstice, 3 = Rise, 4 = Aurora, 5 = Packet
     int charStyle_ = 2;     // 0 = lowercase, 1 = lowercase spaced, 2 = Normalcase, 3 = Normalcase separated
     bool suffixes_ = true;
     bool advancedGradient_ = false;
+    bool textGlow_ = true;
+    float textGlowIntensity_ = 0.65f;
+    float textGlowRadius_ = 7.0f;
     float gradientDirection_ = 0.0f;
     int outlineMode_ = 0;    // 0 = Barra derecha, 1 = Barra izquierda, 2 = Borde full, 3 = Sin outline
     float bgOpacity_ = 0.82f;
@@ -62,6 +65,10 @@ private:
     float auGap_ = 3.0f;        // separacion entre pildoras
     float auRounding_ = 5.0f;   // redondeo
     float auFontSize_ = 18.0f;  // tamano de fuente
+
+    // --- Modo Packet (panel compacto con sombra solo exterior) ---
+    bool packetSidebar_ = true;
+    bool packetShadow_ = true;
 
     ImVec4 rowColor(size_t idx, size_t total);
     ImVec4 solsticeColor(float y) const;

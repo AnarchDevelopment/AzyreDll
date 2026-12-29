@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -37,6 +38,7 @@ struct CachedGlow
     ImVec2 textureSize{};
     ImVec2 textOffset{};
     ImVec2 textSize{};
+    std::uint64_t lastUse = 0;
 
     ~CachedGlow()
     {
@@ -45,9 +47,15 @@ struct CachedGlow
     }
 };
 
-inline CachedGlow& cache()
+inline std::vector<std::unique_ptr<CachedGlow>>& cache()
 {
-    static CachedGlow value;
+    static std::vector<std::unique_ptr<CachedGlow>> value;
+    return value;
+}
+
+inline std::uint64_t& cacheClock()
+{
+    static std::uint64_t value = 0;
     return value;
 }
 
@@ -249,23 +257,46 @@ inline bool build(CachedGlow& out, ImFont* font, ImFontBaked* baked,
 inline CachedGlow* get(ImFont* font, ImFontBaked* baked, float size,
                        float radius, const char* text)
 {
-    CachedGlow& current = cache();
+    auto& entries = cache();
     ID3D11Device* device = static_cast<ID3D11Device*>(dx11::d3dDevice());
-    if (current.srv && current.font == font && current.device == device &&
-        current.size == size && current.radius == radius && current.text == text)
-        return &current;
+    const std::uint64_t tick = ++cacheClock();
 
-    if (current.srv)
+    // A device can be recreated on graphics reset. Do not retain SRVs tied to
+    // a previous device, while keeping all active ArrayList strings cached.
+    entries.erase(std::remove_if(entries.begin(), entries.end(),
+                                 [device](const std::unique_ptr<CachedGlow>& entry) {
+                                     return !entry || entry->device != device;
+                                 }),
+                  entries.end());
+
+    for (const auto& entry : entries)
     {
-        current.srv->Release();
-        current.srv = nullptr;
+        if (entry && entry->srv && entry->font == font && entry->device == device &&
+            entry->size == size && entry->radius == radius && entry->text == text)
+        {
+            entry->lastUse = tick;
+            return entry.get();
+        }
     }
-    current.font = nullptr;
-    current.device = nullptr;
-    current.text.clear();
-    if (!build(current, font, baked, size, radius, text))
+
+    constexpr size_t kMaxCachedGlows = 128;
+    if (entries.size() >= kMaxCachedGlows)
+    {
+        auto oldest = std::min_element(entries.begin(), entries.end(),
+                                       [](const std::unique_ptr<CachedGlow>& a,
+                                          const std::unique_ptr<CachedGlow>& b) {
+                                           return a->lastUse < b->lastUse;
+                                       });
+        if (oldest != entries.end())
+            entries.erase(oldest);
+    }
+
+    auto candidate = std::make_unique<CachedGlow>();
+    if (!build(*candidate, font, baked, size, radius, text))
         return nullptr;
-    return &current;
+    candidate->lastUse = tick;
+    entries.push_back(std::move(candidate));
+    return entries.back().get();
 }
 
 } // namespace glow_detail

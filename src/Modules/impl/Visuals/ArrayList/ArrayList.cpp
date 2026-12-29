@@ -1,5 +1,6 @@
 #include "ArrayList.hpp"
 
+#include "Features/TextGlow.hpp"
 #include "Features/TextGradient.hpp"
 #include "Framework/ColorUtils.hpp"
 #include "GUI/Menu.hpp"
@@ -175,6 +176,43 @@ void riseBloomText(ImDrawList* d, ImFont* font, float fontSize, const ImVec2& po
         d->AddText(font, fontSize, ImVec2(pos.x + offset.x, pos.y + offset.y), tint, text);
 }
 
+// Sombra negra exterior común para todos los fondos del ArrayList. A diferencia
+// de SoftShadow, nunca rellena el rectángulo interior: solo pinta cuatro tiras
+// fuera de los límites del panel.
+void arrayListBackgroundShadow(ImDrawList* d, const ImVec2& min, const ImVec2& max,
+                               float alpha, float rounding = 4.0f,
+                               float strength = 220.0f, float spread = 20.0f)
+{
+    if (!d || alpha <= 0.01f)
+        return;
+
+    constexpr int layers = 9;
+    for (int layer = 1; layer < layers; ++layer)
+    {
+        const float t = static_cast<float>(layer) / static_cast<float>(layers - 1);
+        const float pad = spread * t;
+        const float falloff = 1.0f - t;
+        const int a = static_cast<int>(strength * alpha * falloff * falloff * falloff);
+        if (a <= 0)
+            continue;
+
+        const float thickness = std::max(1.0f, spread / static_cast<float>(layers - 1) * 1.35f);
+        const ImU32 color = IM_COL32(0, 0, 0, a);
+
+        // Top and bottom never cross into [min.y, max.y].
+        d->AddRectFilled(ImVec2(min.x - pad, min.y - pad - thickness),
+                         ImVec2(max.x + pad, min.y), color, rounding + pad);
+        d->AddRectFilled(ImVec2(min.x - pad, max.y),
+                         ImVec2(max.x + pad, max.y + pad + thickness), color, rounding + pad);
+
+        // Left and right never cross into [min.x, max.x].
+        d->AddRectFilled(ImVec2(min.x - pad - thickness, min.y),
+                         ImVec2(min.x, max.y), color, rounding + pad);
+        d->AddRectFilled(ImVec2(max.x, min.y),
+                         ImVec2(max.x + pad + thickness, max.y), color, rounding + pad);
+    }
+}
+
 } // namespace
 
 // HSV -> RGB inline (ImGui no expone ColorHSV como funcion publica)
@@ -293,6 +331,14 @@ void ArrayList::onRender()
 
     auto drawModuleName = [&](const ImVec2& pos, const std::string& text,
                               ImU32 fallbackColor, float alpha) {
+        if (textGlow_ && alpha > 0.001f)
+        {
+            features::PerCharacterGlowConfig glowConfig;
+            glowConfig.radius = textGlowRadius_;
+            glowConfig.intensity = textGlowIntensity_ * alpha;
+            features::addThemeTextGlow(d, font, fs, pos, text.c_str(), glowConfig);
+        }
+
         if (advancedGradient_)
         {
             features::addThemeGradientText(d, font, fs, pos, text.c_str(),
@@ -302,6 +348,13 @@ void ArrayList::onRender()
         {
             d->AddText(font, fs, pos, fallbackColor, text.c_str());
         }
+    };
+
+    // Los sufijos son informativos y deben conservar su tono gris; no usan el
+    // glow del tema que se aplica al nombre principal del módulo.
+    auto drawSuffixText = [&](const ImVec2& pos, float size, const std::string& text,
+                              ImU32 color) {
+        d->AddText(font, size, pos, color, text.c_str());
     };
 
     struct Row
@@ -369,7 +422,8 @@ void ArrayList::onRender()
 
         const float rowStep = (style_ == 2) ? (row.h - 7.0f)
             : ((style_ == 3) ? riseStep
-            : (row.h + (style_ == 0 ? 4.0f : (style_ == 4 ? auGap_ : 0.0f))));
+            : (row.h + (style_ == 0 ? 4.0f : (style_ == 4 ? auGap_ :
+                (style_ == 5 ? -3.0f : 0.0f)))));
         if (style_ == 3)
             layoutY += rowStep * (row.m->enabled() ? 1.0f : 0.0f);
         else
@@ -505,7 +559,7 @@ void ArrayList::onRender()
             if (!sr.sfxStr.empty())
             {
                 ImVec2 sfxPos(sr.pos.x + sr.nameW, sr.pos.y);
-                d->AddText(font, fs, sfxPos, sfxCol, sr.sfxStr.c_str());
+                drawSuffixText(sfxPos, fs, sr.sfxStr, sfxCol);
                 if (solBold_ && !usingHud)
                 {
                     d->AddText(font, fs, ImVec2(sfxPos.x + 0.7f, sfxPos.y), sfxCol,
@@ -722,8 +776,8 @@ void ArrayList::onRender()
             }
             drawModuleName(tp, row.nameStr, colU32, row.eased);
             if (!row.sfxStr.empty())
-                d->AddText(font, fs, ImVec2(tp.x + row.nameW + 3.0f, tp.y),
-                           IM_COL32(204, 204, 204, 255), row.sfxStr.c_str());
+                drawSuffixText(ImVec2(tp.x + row.nameW + 3.0f, tp.y), fs, row.sfxStr,
+                               IM_COL32(204, 204, 204, 255));
 
             // Sidebar: barra de acento 2x9 (radio 1) a la derecha del texto
             if (riseSidebar_)
@@ -901,13 +955,13 @@ void ArrayList::onRender()
                     const ImVec2 cMin(textX + row.nameW + 1.0f, rMin.y + 4.0f);
                     const ImVec2 cMax(cMin.x + row.sfxW + 7.0f, rMax.y - 4.0f);
                     d->AddRectFilled(cMin, cMax, colU32(col, 0.16f * fade), 3.0f);
-                    d->AddText(font, fs * 0.92f, ImVec2(cMin.x + 3.5f, cMin.y + 1.0f), sfxCol,
-                               row.sfxStr.c_str());
+                    drawSuffixText(ImVec2(cMin.x + 3.5f, cMin.y + 1.0f), fs * 0.92f,
+                                   row.sfxStr, sfxCol);
                 }
                 else
                 {
-                    d->AddText(font, fs, ImVec2(textX + row.nameW + 2.0f, textY), sfxCol,
-                               row.sfxStr.c_str());
+                    drawSuffixText(ImVec2(textX + row.nameW + 2.0f, textY), fs,
+                                   row.sfxStr, sfxCol);
                 }
             }
 
@@ -922,6 +976,72 @@ void ArrayList::onRender()
 
     const float topY = 14.0f;
     float right = sw - 12.0f;
+
+    if (style_ == 5)
+    {
+        // =============== MODO PACKET ===============
+        // Paneles compactos alineados a la derecha. La sombra se compone de
+        // cuatro tiras fuera del rectangulo, por lo que el fondo permanece
+        // limpio y solo se oscurecen los bordes exteriores.
+        const float edge = 10.0f;
+        const float padX = 6.0f;
+        const float padY = 2.0f;
+        const float sidebarW = 2.0f;
+        const float textH = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, "Ag").y;
+        const bool menuOpen = menu::visible();
+        const ImVec2 mouse = io.MousePos;
+
+        for (const Row& row : rows)
+        {
+            const float a = row.eased;
+            if (a <= 0.001f)
+                continue;
+
+            const float panelW = row.w + padX * 2.0f + sidebarW;
+            const float panelH = textH + padY * 2.0f;
+            const float slide = (1.0f - a) * (panelW + 48.0f);
+            const float rightEdge = sw - edge + slide;
+            const ImVec2 panelMin(rightEdge - panelW, row.y - padY);
+            const ImVec2 panelMax(rightEdge, panelMin.y + panelH);
+            const bool hovered = !menuOpen && mouse.x >= panelMin.x && mouse.x <= panelMax.x &&
+                                 mouse.y >= panelMin.y && mouse.y <= panelMax.y;
+
+            if (packetShadow_)
+                arrayListBackgroundShadow(d, panelMin, panelMax, a, 1.5f,
+                                          hovered ? 190.0f : 155.0f, 8.0f);
+
+            // Fondo oscuro translucido: el color queda dentro del panel y no
+            // forma parte de la sombra exterior.
+            const int bgAlpha = static_cast<int>((hovered ? 205.0f : 175.0f) * a);
+            d->AddRectFilled(panelMin, panelMax, IM_COL32(8, 12, 20, bgAlpha), 1.5f);
+            if (hovered)
+                d->AddRect(panelMin, panelMax, IM_COL32(255, 255, 255, 42), 1.5f, 0, 1.0f);
+
+            const ImVec4 accent = theme::AccentAt4(0.0f, row.y);
+            const ImU32 accentColor = ImGui::ColorConvertFloat4ToU32(
+                ImVec4(accent.x, accent.y, accent.z, a));
+            if (packetSidebar_)
+            {
+                const ImVec2 barMin(panelMax.x - sidebarW, panelMin.y + 2.0f);
+                const ImVec2 barMax(panelMax.x, panelMax.y - 2.0f);
+                d->AddRectFilled(barMin, barMax, accentColor, 1.0f);
+            }
+
+            const ImVec2 textPos(panelMin.x + padX, row.y);
+            drawModuleName(textPos, row.nameStr,
+                           IM_COL32(236, 240, 246, static_cast<int>(255.0f * a)), a);
+            if (!row.sfxStr.empty())
+                drawSuffixText(ImVec2(textPos.x + row.nameW, textPos.y), fs, row.sfxStr,
+                               IM_COL32(165, 170, 180, static_cast<int>(255.0f * a)));
+
+            if (hovered && ImGui::IsMouseClicked(0))
+            {
+                if (Module* mod = ModuleManager::get().find(row.m->name()))
+                    mod->toggle();
+            }
+        }
+        return;
+    }
 
     if (style_ == 1)
     {
@@ -951,57 +1071,6 @@ void ArrayList::onRender()
                        theme::AccentU32(0.75f), 0.0f, 0, 1.0f);
         }
 
-        // --- PASADA 1: Sombras Suaves (Cubic Falloff) ---
-        // Usamos una caida cubica real para lograr el look "difuminado" de la referencia.
-        // Evitamos el bug de la derecha (negro solido por suma de 15 capas) separando
-        // el renderizado: las filas solo expanden a la izquierda, y se dibuja UNA 
-        // unica capa de sombra para todo el lado derecho.
-        if (!rows.empty())
-        {
-            float spread = 14.0f;
-            float strength = 130.0f;
-
-            auto DrawShadow = [&](ImVec2 min, ImVec2 max, float a_mult, int expand) {
-                const int layers = 9;
-                for (int i = 0; i < layers; ++i)
-                {
-                    float t = (float)i / (float)(layers - 1);
-                    float pad = spread * t;
-                    float f = 1.0f - t;
-                    f = f * f * f;
-                    int a = (int)(strength * a_mult * f);
-                    if (a <= 0) continue;
-                    
-                    ImVec2 pMin = ImVec2((expand & 1) ? min.x - pad : min.x, min.y - pad);
-                    ImVec2 pMax = ImVec2((expand & 2) ? max.x + pad : max.x, max.y + pad);
-                    
-                    d->AddRectFilled(pMin, pMax, IM_COL32(0, 0, 0, a), pad);
-                }
-            };
-
-            float listBottom = topY;
-            for (const Row& row : rows)
-            {
-                float slideOff = (1.0f - row.eased) * (row.w + 60.0f);
-                float rowW = row.w + padX * 2.0f + barW;
-                float x1 = right + slideOff;
-                float x0 = x1 - rowW;
-                const float yPass = row.y;
-                
-                // Sombra de cada fila: expande Izquierda, Tope y Base (expand = 1)
-                // NO expande a la derecha para no sumar 15 capas de sombra.
-                if (row.eased > 0.05f)
-                    DrawShadow(ImVec2(x0, yPass), ImVec2(x1, yPass + row.h), row.eased, 1);
-
-                listBottom = std::max(listBottom, yPass + row.h * row.eased);
-            }
-
-            // Sombra unificada para el lado Derecho (expand = 2)
-            // Se dibuja solo una vez para toda la altura de la lista.
-            DrawShadow(ImVec2(right - 20.0f, topY), ImVec2(right, listBottom), 1.0f, 2);
-        }
-
-
         // Fondos, sidebars y texto (encima de la sombra)
         for (size_t idx = 0; idx < rows.size(); ++idx)
         {
@@ -1013,6 +1082,10 @@ void ArrayList::onRender()
             float x0 = x1 - rowW;
             ImVec2 rMin(x0, y);
             ImVec2 rMax(x1, y + row.h);
+
+            // Sombra negra exclusivamente exterior, sin rectangulo expandido
+            // que ensucie el interior de la fila.
+            arrayListBackgroundShadow(d, rMin, rMax, row.eased, 0.0f, 150.0f, 8.0f);
 
             // Fondo: blur o solido por fila
             if (row.eased > 0.01f)
@@ -1050,9 +1123,8 @@ void ArrayList::onRender()
                            IM_COL32(240, 242, 245, (int)(255 * row.eased)), row.eased);
             if (!row.sfxStr.empty())
             {
-                d->AddText(ImVec2(tx + row.nameW, y + 3.0f),
-                           IM_COL32(165, 170, 180, (int)(255 * row.eased)),
-                           row.sfxStr.c_str());
+                drawSuffixText(ImVec2(tx + row.nameW, y + 3.0f), fs, row.sfxStr,
+                               IM_COL32(165, 170, 180, (int)(255 * row.eased)));
             }
 
         }
@@ -1079,9 +1151,8 @@ void ArrayList::onRender()
                        IM_COL32(240, 242, 245, (int)(255 * row.eased)), row.eased);
         if (!row.sfxStr.empty())
         {
-            d->AddText(ImVec2(x0 + 7.0f + row.nameW, y + 3.0f),
-                       IM_COL32(165, 170, 180, (int)(255 * row.eased)),
-                       row.sfxStr.c_str());
+            drawSuffixText(ImVec2(x0 + 7.0f + row.nameW, y + 3.0f), fs, row.sfxStr,
+                           IM_COL32(165, 170, 180, (int)(255 * row.eased)));
         }
 
     }
@@ -1089,18 +1160,32 @@ void ArrayList::onRender()
 
 void ArrayList::drawSettings()
 {
-    const char* styles[] = {"Azyre", "Typical", "Solstice", "Rise", "Aurora"};
-    widgets::CCombo("Style##al", &style_, styles, 5);
+    const char* styles[] = {"Azyre", "Typical", "Solstice", "Rise", "Aurora", "Packet"};
+    widgets::CCombo("Style##al", &style_, styles, 6);
 
     const char* charStyles[] = {"lowercase", "lowercase spaced", "Normalcase", "Normalcase separated"};
     widgets::CCombo("Character Style##al", &charStyle_, charStyles, 4);
     widgets::Checkbox("Suffixs##al", &suffixes_);
     widgets::Checkbox("Advanced Gradient##al", &advancedGradient_);
+    widgets::Checkbox("Text glow##al", &textGlow_);
+    if (textGlow_)
+    {
+        widgets::CSlider("Glow intensity##al", &textGlowIntensity_, 0.1f, 1.5f, "%.2f");
+        widgets::CSlider("Glow radius##al", &textGlowRadius_, 2.0f, 14.0f, "%.1f px");
+    }
     if (advancedGradient_)
         widgets::CSlider("Gradient Direction##al", &gradientDirection_,
                          0.0f, 360.0f, "%.0f°");
 
-    if (style_ == 1)
+    if (style_ == 5)
+    {
+        ImGui::Indent();
+        ImGui::TextDisabled("Panel compacto con sombra exterior");
+        widgets::Checkbox("Sidebar##al_packet", &packetSidebar_);
+        widgets::Checkbox("Exterior shadow##al_packet", &packetShadow_);
+        ImGui::Unindent();
+    }
+    else if (style_ == 1)
     {
         ImGui::Indent();
         const char* outlines[] = {"Barra derecha", "Barra izquierda", "Borde full", "Sin outline"};
@@ -1201,6 +1286,9 @@ nlohmann::json ArrayList::saveSettings() const
         {"charStyle", charStyle_},
         {"suffixes", suffixes_},
         {"advancedGradient", advancedGradient_},
+        {"textGlow", textGlow_},
+        {"textGlowIntensity", textGlowIntensity_},
+        {"textGlowRadius", textGlowRadius_},
         {"gradientDirection", gradientDirection_},
         {"outlineMode", outlineMode_},
         {"bgOpacity", bgOpacity_},
@@ -1237,6 +1325,8 @@ nlohmann::json ArrayList::saveSettings() const
         {"auGap", auGap_},
         {"auRounding", auRounding_},
         {"auFontSize", auFontSize_},
+        {"packetSidebar", packetSidebar_},
+        {"packetShadow", packetShadow_},
         {"accent", {theme::Accent.x, theme::Accent.y, theme::Accent.z, theme::Accent.w}},
     };
 }
@@ -1244,13 +1334,16 @@ nlohmann::json ArrayList::saveSettings() const
 void ArrayList::loadSettings(const nlohmann::json& j)
 {
     style_ = j.value("style", style_);
-    if (style_ < 0 || style_ > 4)
+    if (style_ < 0 || style_ > 5)
         style_ = 0;
     charStyle_ = j.value("charStyle", charStyle_);
     if (charStyle_ < 0 || charStyle_ > 3)
         charStyle_ = 2;
     suffixes_ = j.value("suffixes", suffixes_);
     advancedGradient_ = j.value("advancedGradient", advancedGradient_);
+    textGlow_ = j.value("textGlow", textGlow_);
+    textGlowIntensity_ = std::clamp(j.value("textGlowIntensity", textGlowIntensity_), 0.1f, 1.5f);
+    textGlowRadius_ = std::clamp(j.value("textGlowRadius", textGlowRadius_), 2.0f, 14.0f);
     gradientDirection_ = std::clamp(
         j.value("gradientDirection", gradientDirection_), 0.0f, 360.0f);
     outlineMode_ = j.value("outlineMode", outlineMode_);
@@ -1304,6 +1397,9 @@ void ArrayList::loadSettings(const nlohmann::json& j)
         riseFontSize_ = 10.0f;
     if (riseFontSize_ > 30.0f)
         riseFontSize_ = 30.0f;
+
+    packetSidebar_ = j.value("packetSidebar", packetSidebar_);
+    packetShadow_ = j.value("packetShadow", packetShadow_);
 
     auColorMode_ = j.value("auColorMode", auColorMode_);
     if (auColorMode_ < 0 || auColorMode_ > 3)
