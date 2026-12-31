@@ -811,3 +811,21 @@ in CL and state in EDX. The consumer tests state == 1 at 0x14078C186.
 Custom Chat filters native presses during opening and keyboard capture,
 including the existing close grace. Releases still reach the game.
 tests/ChatRouting.cpp checks the field mapping and simulated key routes.
+
+### UnlockFPS mouse revision (supersedes 60/FPS and dispatch reuse)
+
+The same sensitivity setting (0.710) produced mouseScale values from 0.351
+to 0.286 in the log. Removed this feedback and restored native input
+dispatch on every frame. Only device polling can be skipped on empty extras.
+
+IDA 0x140179250 applies the Options gain and consumes +0x1A4/+0x1A8.
+The default path at 0x1401794DD calls 0x140179570. Its additive branch
+accumulates pitch/yaw at +0x1EC/+0x1F0 and passes the result to
+0x1402666C0. The caller clears the pair conditionally at 0x140179522.
+UnlockFPS clears residual values before that call for mouse mode 1.
+The earlier zero-axis event and FPS multiplier have been removed.
+
+Runtime validation pending. Compare fixed-distance sweeps at different
+frame loads. Check turnIdle, idleResets and yawChangedOnIdle over 1024
+extras with other camera modifiers inactive. turnIdle counts zero incoming
+turn deltas at the default turn handler, after the native sensitivity curve.
