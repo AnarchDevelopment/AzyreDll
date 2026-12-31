@@ -4,6 +4,7 @@
 #include "Framework/Log.hpp"
 #include "Framework/Sound.hpp"
 #include "GUI/Window.hpp"
+#include "GUI/StartScreen.hpp"
 #include "Input/InputSystem.hpp"
 #include "Input/WheelHook.hpp"
 #include "Modules/ModuleManager.hpp"
@@ -54,6 +55,7 @@ static DWORD WINAPI Bootstrap(LPVOID)
     mc::config::init();
     MC_LOG("[BOOT] 4: log file redirect...");
     mc::log::setFile((mc::config::baseDir() + "\\azyre_sdk.log").c_str());
+    mc::startscreen::installNativeLayout();
     MC_LOG("[BOOT] 5: sound...");
     mc::sound::setModule(mc::dx11::moduleHandle());
     mc::sound::init();
@@ -123,6 +125,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID)
         mc::mousehook::uninstall();
         mc::chathook::uninstall();
         mc::mainmenu::uninstall();
+        mc::startscreen::uninstallNativeLayout();
         mc::effects::uninstall();
         mc::scrollview::uninstall();
         mc::gui::uninstallSlotEasingHook();
