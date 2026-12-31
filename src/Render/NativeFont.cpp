@@ -37,18 +37,32 @@ int g_cellWidth = 0;
 int g_cellHeight = 0;
 std::vector<SourceGlyph> g_source;
 
-int glyphIndex(ImFontAtlas*, ImFontConfig*, ImWchar codepoint)
-{
-    return codepoint >= 32 && codepoint <= 255 ? static_cast<int>(codepoint) : 0;
-}
+enum BitmapFlags : unsigned { Shadow = 1, Chat = 2, Bold = 4 };
 
-bool sourceInit(ImFontAtlas*, ImFontConfig* src)
+int glyphIndex(ImFontAtlas*, ImFontConfig* src, ImWchar codepoint)
 {
-    src->FontLoaderData = reinterpret_cast<void*>(static_cast<uintptr_t>(src->Name[7] == 'S'));
-    return true;
-}
+    if (!(src->FontLoaderFlags & Chat))
+        return codepoint >= 32 && codepoint <= 255 ? codepoint : 0;
+    if (codepoint >= 32 && codepoint <= 126)
+        return codepoint;
 
-void sourceDestroy(ImFontAtlas*, ImFontConfig* src) { src->FontLoaderData = nullptr; }
+    // default8.png uses Minecraft's extended character order, not Latin-1.
+    // Offset the top two rows since glyph index zero means missing in ImGui.
+    static constexpr char32_t accents[] = U"ÀÁÂÈÊËÌÓÔÒÛĞğŞşİıŒœȘșŴŵŽž§©";
+    static constexpr char32_t extended[] =
+        U"ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜø£Ø×ƒáíóúñÑªº¿®¬½¼¡«»"
+        U"░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀"
+        U"αβΓπΣσμτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■";
+    if (codepoint == U'Í' || codepoint == U'Ú')
+        return codepoint == U'Í' ? 288 : 289;
+    for (int i = 0; accents[i]; ++i)
+        if (accents[i] == codepoint)
+            return 256 + i;
+    for (int i = 0; extended[i]; ++i)
+        if (extended[i] == codepoint)
+            return 128 + i;
+    return 0;
+}
 
 bool bakedInit(ImFontAtlas*, ImFontConfig*, ImFontBaked* baked, void*)
 {
@@ -62,11 +76,12 @@ bool bakedInit(ImFontAtlas*, ImFontConfig*, ImFontBaked* baked, void*)
 bool loadGlyph(ImFontAtlas* atlas, ImFontConfig* src, ImFontBaked* baked, void*,
                int index, ImFontGlyph* out, float* advanceOnly)
 {
-    if (index < 32 || index > 255)
+    if (index <= 0 || index >= 290)
         return false;
-    const SourceGlyph& glyph = g_source[static_cast<size_t>(index - 32)];
+    const SourceGlyph& glyph = g_source[static_cast<size_t>(index >= 288 ? index - 32 : index % 256)];
     const float scale = baked->Size / static_cast<float>(g_cellHeight);
-    const float advance = glyph.advance * scale;
+    const bool bold = (src->FontLoaderFlags & Bold) && glyph.visible;
+    const float advance = (glyph.advance + (bold ? 1.f : 0.f)) * scale;
     if (advanceOnly)
     {
         *advanceOnly = advance;
@@ -76,12 +91,12 @@ bool loadGlyph(ImFontAtlas* atlas, ImFontConfig* src, ImFontBaked* baked, void*,
     if (!glyph.visible)
         return true;
 
-    const bool shadow = src->FontLoaderData != nullptr;
+    const bool shadow = (src->FontLoaderFlags & Shadow) != 0;
     // Keep every source texel even at small or fractional requested sizes.
     // The quad below carries the exact layout scale independently of packing.
     const int rasterScale = std::max(1, static_cast<int>(std::ceil(scale)));
     const int shadowPad = shadow ? rasterScale : 0;
-    const int coreW = glyph.width * rasterScale;
+    const int coreW = (glyph.width + (bold ? 1 : 0)) * rasterScale;
     const int coreH = glyph.height * rasterScale;
     const int w = coreW + shadowPad;
     const int h = coreH + shadowPad;
@@ -98,7 +113,10 @@ bool loadGlyph(ImFontAtlas* atlas, ImFontConfig* src, ImFontBaked* baked, void*,
         {
             const int sx = x / rasterScale;
             const int sy = y / rasterScale;
-            const unsigned char a = glyph.mask[static_cast<size_t>(sy) * glyph.width + sx];
+            const size_t row = static_cast<size_t>(sy) * glyph.width;
+            unsigned char a = sx < glyph.width ? glyph.mask[row + sx] : 0;
+            if (bold && sx > 0)
+                a = std::max(a, glyph.mask[row + sx - 1]);
             if (shadow && a)
                 pixels[(y + shadowPad) * w + x + shadowPad] = static_cast<unsigned char>(a * 3 / 4);
             pixels[y * w + x] = a;
@@ -108,7 +126,7 @@ bool loadGlyph(ImFontAtlas* atlas, ImFontConfig* src, ImFontBaked* baked, void*,
     // Horizontal bounds are trimmed when calculating the glyph advance.
     out->X0 = 0.0f;
     out->Y0 = glyph.y * scale;
-    out->X1 = (glyph.width + (shadow ? 1 : 0)) * scale;
+    out->X1 = (glyph.width + (bold ? 1 : 0) + (shadow ? 1 : 0)) * scale;
     out->Y1 = (glyph.y + glyph.height + (shadow ? 1 : 0)) * scale;
     out->Visible = true;
     out->PackId = packId;
@@ -123,8 +141,6 @@ const ImFontLoader* nativeLoader()
     if (!loader.Name)
     {
         loader.Name = "AzyreNativeBitmap";
-        loader.FontSrcInit = sourceInit;
-        loader.FontSrcDestroy = sourceDestroy;
         loader.FontSrcGetGlyphIndexFromCodepoint = glyphIndex;
         loader.FontBakedInit = bakedInit;
         loader.FontBakedLoadGlyph = loadGlyph;
@@ -175,9 +191,9 @@ bool loadSource(std::vector<SourceGlyph>& out, int& cellWidth, int& cellHeight)
 
     cellWidth = width / 16;
     cellHeight = height / 16;
-    out.reserve(223);
+    out.reserve(258);
 
-    for (unsigned cp = 32; cp <= 255; ++cp)
+    for (unsigned cp = 0; cp <= 255; ++cp)
     {
         const int cellX = static_cast<int>(cp & 15u) * cellWidth;
         const int cellY = static_cast<int>(cp >> 4) * cellHeight;
@@ -226,13 +242,25 @@ bool loadSource(std::vector<SourceGlyph>& out, int& cellWidth, int& cellHeight)
         out.push_back(std::move(glyph));
     }
 
+    // Bedrock 0.15 has Ì and Ù but lacks Í and Ú. Mirror only the accent.
+    for (int base : {6, 0x97})
+    {
+        SourceGlyph glyph = out[base];
+        glyph.codepoint = base == 6 ? U'Í' : U'Ú';
+        for (int y = 0; y < std::min(glyph.height, std::max(1, cellHeight / 8)); ++y)
+        {
+            auto row = glyph.mask.begin() + y * glyph.width;
+            std::reverse(row, row + glyph.width);
+        }
+        out.push_back(std::move(glyph));
+    }
     stbi_image_free(rgba);
     MC_LOG("[NativeFont] loaded %zu glyph cells from %ls (%dx%d)",
            out.size(), path.c_str(), width, height);
     return !out.empty();
 }
 
-ImFont* addBitmapFont(ImFontAtlas* atlas, int cellHeight, const char* name)
+ImFont* addBitmapFont(ImFontAtlas* atlas, int cellHeight, const char* name, unsigned flags = 0)
 {
     ImFontConfig config{};
     config.SizePixels = static_cast<float>(cellHeight);
@@ -242,6 +270,7 @@ ImFont* addBitmapFont(ImFontAtlas* atlas, int cellHeight, const char* name)
     config.GlyphExtraAdvanceX = 0.0f;
     std::snprintf(config.Name, sizeof(config.Name), "%s", name);
     config.FontLoader = nativeLoader();
+    config.FontLoaderFlags = flags;
     config.GlyphRanges = nullptr;
     config.SizePixels = static_cast<float>(cellHeight);
     return atlas->AddFont(&config);
@@ -264,9 +293,9 @@ bool load(ImFontAtlas* atlas)
 
     g_cellWidth = cellWidth;
     g_cellHeight = cellHeight;
-    g_source = source;
+    g_source = std::move(source);
     g_regular = addBitmapFont(atlas, cellHeight, "Native");
-    g_shadow = addBitmapFont(atlas, cellHeight, "Native Shadow");
+    g_shadow = addBitmapFont(atlas, cellHeight, "Native Shadow", Shadow);
     if (!g_regular || !g_shadow)
     {
         g_regular = nullptr;
@@ -277,6 +306,27 @@ bool load(ImFontAtlas* atlas)
 
     MC_LOG("[NativeFont] ready: dynamic bitmap loader, grid=%dx%d", cellWidth, cellHeight);
     return true;
+}
+
+ImFont* addChatFont(ImFontAtlas* atlas, bool bold, ImFont* fallback)
+{
+    if (!g_regular)
+        return nullptr;
+    ImFont* font = addBitmapFont(atlas, g_cellHeight, bold ? "Chat Bold" : "Chat",
+                                 bold ? Chat | Bold : Chat);
+    if (font && fallback && !fallback->Sources.empty())
+    {
+        // Keep the bundled TTF for characters outside the 16x16 bitmap.
+        const auto* source = fallback->Sources[0];
+        ImFontConfig merge{};
+        merge.MergeMode = true;
+        merge.FontDataOwnedByAtlas = false;
+        merge.PixelSnapH = true;
+        merge.ExtraSizeScale = 1.5f;
+        atlas->AddFontFromMemoryTTF(source->FontData, source->FontDataSize,
+                                    static_cast<float>(g_cellHeight), &merge);
+    }
+    return font;
 }
 
 ImFont* regular() { return g_regular; }

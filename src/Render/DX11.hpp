@@ -49,6 +49,9 @@ ImFont* gameFont();
 // nullptr si el resource no cargo.
 ImFont* gameFontBold();
 
+// Pixel-aligned Mojangles variants for CustomChat.
+ImFont* chatMojangles(bool bold);
+
 // Bitmap font loaded from the active Bedrock font/default8.png resource.
 ImFont* nativeFont(bool textShadow = false);
 

@@ -22,11 +22,11 @@
 #include "Modules/ModuleManager.hpp"
 #include "Modules/impl/Interface/Interface.hpp"
 #include "Render/BlurHelper/BlurHelper.hpp"
+#include "Render/BlurHelper/MotionTiming.hpp"
 #include "Render/EffectSprites.hpp"
 #include "Render/ItemIcons.hpp"
 #include "Render/NativeFont.hpp"
 #include "Render/ResourceSprites.hpp"
-#include "Render/WindowsCursor.hpp"
 #include "Render/D2D/D2D.hpp"
 #include "SDK/Core/Game.hpp"
 #include "SDK/World/LocalCape.hpp"
@@ -35,6 +35,7 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
+#include "Render/ArrayBloom.hpp"
 #include <dxgi.h>
 #include <dxgi1_2.h>
 #include <dxgi1_3.h>
@@ -83,6 +84,14 @@ static ImFont* g_hudFont = nullptr;
 static ImFont* g_gameFont = nullptr;
 static ImFont* g_gameFontBold = nullptr;
 static ImFont* g_riseFont = nullptr;
+static ImFont* g_chatMojangles[2]{};
+
+ImFont* chatMojangles(bool bold)
+{
+    if (ImFont* font = g_chatMojangles[bold])
+        return font;
+    return bold ? g_gameFontBold : g_gameFont;
+}
 
 ImFont* hudFont()
 {
@@ -218,7 +227,11 @@ static void LoadAllFonts(ImFontAtlas* fonts)
         }
     }
 
-    nativefont::load(fonts);
+    if (nativefont::load(fonts))
+    {
+        g_chatMojangles[0] = nativefont::addChatFont(fonts, false, g_gameFont);
+        g_chatMojangles[1] = nativefont::addChatFont(fonts, true, g_gameFontBold);
+    }
 
     MC_LOG("[Font] Atlas: %zu fonts loaded", fonts->Fonts.size());
 }
@@ -840,8 +853,6 @@ static void presentBody(IDXGISwapChain* pSwapChain)
         menu::render();
         menu::renderHudChrome();
         renderWelcomeAnimation();
-        if (menu::uiOwnsInput() && input::windowActive())
-            windows_cursor::draw(g_pd3dDevice);
 
         // ImGui mantiene un LOCK de wheeling (g.WheelingWindow): la ventana
         // que lo toma se queda con TODOS los eventos de wheel hasta que el
@@ -868,19 +879,28 @@ static void presentBody(IDXGISwapChain* pSwapChain)
         // a full rate; en juego se limita a ~30Hz.
             mc::blur::setDisplaySize(g_DisplayWidth, g_DisplayHeight);
 
-            // Pantalla del juego abierta (inventario, cofre, chat, pause): el
-            // frame llega por el path de composicion XAML. El pase sigue
-            // corriendo (blur en vivo para los widgets) pero en modo seguro:
-            // sin tocar el swap chain ni escribir el backbuffer, y sin
-            // reclamar el RT de la UI como backbuffer del juego.
-            bool gameScreen = gameScreenOpen();
+            // XAML screens still use the overlay RTV for backdrop capture.
+            // Keep the game proxy and motion blur off during those transitions.
+            const bool gameScreen = gameScreenOpen();
+            blur::motion::Scene scene{};
+            const auto& game = Game::get();
+            if (blur::motionBlurEnabled() && game.localFound() && input::windowActive() &&
+                !gameScreen && !menu::uiOwnsInput() && menu::animationAlpha() <= 0.001f &&
+                !game.client().chatOpen())
+            {
+                const auto player = game.localPlayer();
+                const auto pos = player.posExact();
+                scene = {game.levelAddr(), game.localAddr(), game.client().perspective(),
+                         pos.x, pos.y, pos.z, player.yaw(), player.pitch()};
+            }
+            const bool motionActive = blur::motion::prepare(scene);
             if (unlockFps())
             {
                 const char* screen = menu::uiOwnsInput() ? "client" : gameScreen ? "game-ui" :
                                      Game::get().localFound() ? "world" : "menu";
                 g_overlayTiming.begin(g_pd3dDevice, g_pd3dDeviceContext, screen,
                                       pacing::isExtraFrame(), pacing::optimizeHudBlur(),
-                                      blur::motionBlurEnabled());
+                                      motionActive);
             }
             if (!gameScreen)
                 mc::blur::identifyGameBbRTV(g_originalRenderTargetView);
@@ -890,7 +910,7 @@ static void presentBody(IDXGISwapChain* pSwapChain)
             // el throttle de 33ms, los frames alternan frost/sin-frost durante
             // la animacion de cierre = parpadeo.
             bool fadeActive = mc::menu::animationAlpha() > 0.001f;
-            bool bdWanted = mc::blur::wanted() || fadeActive || mc::blur::motionBlurEnabled();
+            const bool bdWanted = mc::blur::wanted();
             mc::blur::setRecording(bdWanted);
             mc::blur::armProxy(bdWanted && !gameScreen);
             if (bdWanted)
@@ -899,11 +919,11 @@ static void presentBody(IDXGISwapChain* pSwapChain)
                 ULONGLONG nowMs = GetTickCount64();
                 // MotionBlur graba a full rate: los ghosts deben ser frames
                 // consecutivos o el trail queda entrecortado.
-                if (mc::menu::visible() || fadeActive || mc::blur::motionBlurEnabled() ||
+                if (mc::menu::visible() || fadeActive || motionActive ||
                     mc::blur::hasAcrylic() || mc::blur::fullRateRequested() ||
                     nowMs - lastPassMs >= 33ull)
                 {
-                    const bool compatible = !gameScreen && g_backBufferDesc.SampleDesc.Count == 1 &&
+                    const bool compatible = g_backBufferDesc.SampleDesc.Count == 1 &&
                         g_backBufferDesc.ArraySize == 1 && g_backBufferDesc.Width == g_DisplayWidth &&
                         g_backBufferDesc.Height == g_DisplayHeight;
                     mc::blur::runPass(g_originalRenderTargetView, !gameScreen,
@@ -1157,6 +1177,7 @@ static HRESULT __stdcall HookedResizeBuffers(IDXGISwapChain* pSwapChain, UINT Bu
 
         mc::replay::releaseVideoResources();
 
+        mc::arraybloom::release();
         mc::blur::onResize();
 
         if (g_pd3dDeviceContext)
@@ -1306,11 +1327,11 @@ void shutdown()
     mc::fxsprites::unloadAll();
     mc::resources::unloadAll();
     mc::itemicons::unloadAll();
-    mc::windows_cursor::shutdown();
 #ifdef _MSC_VER
     D2D::shutdown();
 #endif
 
+    mc::arraybloom::release();
     mc::blur::shutdown();
 
     if (g_pSwapChainVTable)

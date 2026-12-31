@@ -50,7 +50,6 @@ constexpr ImU32 kPalette[16] = {
 };
 
 constexpr ImU32 kBaseText = IM_COL32(240, 243, 248, 255);
-constexpr ImU32 kPrefixBracket = IM_COL32(165, 173, 188, 255);
 constexpr ImU32 kMuted = IM_COL32(150, 158, 172, 255);
 
 constexpr float kMarginLeft = 12.0f;
@@ -82,7 +81,7 @@ std::string stripFormatting(const std::string& text)
             i += 2;
             continue;
         }
-        if (c == 0xA7 && i + 1 < text.size())
+        if (c == 0xA7 && i + 1 < text.size() && (i == 0 || static_cast<unsigned char>(text[i - 1]) < 0x80))
         {
             ++i;
             continue;
@@ -161,7 +160,7 @@ void appendFormattedRuns(std::vector<RunT>& out, const std::string& text, ImU32 
             code = text[i + 2];
             i += 2;
         }
-        else if (c == 0xA7 && i + 1 < text.size())
+        else if (c == 0xA7 && i + 1 < text.size() && (i == 0 || static_cast<unsigned char>(text[i - 1]) < 0x80))
         {
             code = text[++i];
         }
@@ -186,6 +185,45 @@ void appendFormattedRuns(std::vector<RunT>& out, const std::string& text, ImU32 
         chunk.push_back(static_cast<char>(c));
     }
     flush();
+}
+
+struct ChatFonts
+{
+    ImFont* regular;
+    ImFont* bold;
+};
+
+ChatFonts chatFonts(int index)
+{
+    ImFont* regular = index == 1 ? dx11::chatMojangles(false) : dx11::riseFont();
+    ImFont* bold = index == 1 ? dx11::chatMojangles(true) : dx11::hudFont();
+    if (!regular)
+        regular = ImGui::GetFont();
+    return {regular, bold ? bold : regular};
+}
+
+float chatTextSize(int index, float size)
+{
+    // Mojangles TTF has a 12-unit line box for the game's 8-texel cell.
+    return index == 1 && dx11::nativeFont(false) ? std::ceil(size * 8.f / 12.f) : size;
+}
+
+void setChatSampling(ImDrawList* draw, int index, bool nearest)
+{
+    const auto& io = ImGui::GetPlatformIO();
+    if (index == 1 && io.DrawCallback_SetSamplerNearest && io.DrawCallback_SetSamplerLinear)
+        draw->AddCallback(nearest ? io.DrawCallback_SetSamplerNearest : io.DrawCallback_SetSamplerLinear, nullptr);
+}
+
+float pixelOffset(float size)
+{
+    return std::max(1.f, std::round(size / 8.f));
+}
+
+ImU32 minecraftShadow(ImU32 color)
+{
+    // Quarter each RGB channel independently, retaining the text fade.
+    return (color & IM_COL32_A_MASK) | ((color & 0x00FCFCFCu) >> 2);
 }
 
 float measureRun(ImFont* regular, ImFont* bold, float size, const std::string& text, bool isBold)
@@ -245,7 +283,7 @@ void drawGlassCard(ImDrawList* draw, const ImVec2& min, const ImVec2& max, float
     if (useBlur && displayW > 1.0f && displayH > 1.0f)
     {
         blur::requestFullRate();
-        if (void* srv = (blur::wanted() && blur::ready()) ? blur::srv() : nullptr)
+        if (void* srv = (blur::ready()) ? blur::srv() : nullptr)
         {
             const ImVec2 uv0(min.x / displayW, min.y / displayH);
             const ImVec2 uv1(max.x / displayW, max.y / displayH);
@@ -381,9 +419,9 @@ void CustomChat::addMessage(const std::string& source, const std::string& text)
 
     if (!source.empty() && !sourceAlreadyInText(source, text))
     {
-        entry.runs.push_back(Run{"<", static_cast<uint32_t>(kPrefixBracket), false});
+        entry.runs.push_back(Run{"<", static_cast<uint32_t>(kBaseText), false});
         appendFormattedRuns(entry.runs, source, kBaseText);
-        entry.runs.push_back(Run{"> ", static_cast<uint32_t>(kPrefixBracket), false});
+        entry.runs.push_back(Run{"> ", static_cast<uint32_t>(kBaseText), false});
     }
     appendFormattedRuns(entry.runs, text, kBaseText);
 
@@ -463,14 +501,13 @@ void CustomChat::drainChat()
 void CustomChat::layoutEntry(Entry& entry, float width)
 {
     width = std::max(32.0f, width);
-    if (entry.layoutWidth == width && entry.layoutFontSize == fontSize_ &&
+    if (entry.layoutWidth == width && entry.layoutFont == fontIndex_ &&
+        entry.layoutFontSize == fontSize_ &&
         entry.layoutRepeat == entry.repeat && !entry.lines.empty())
         return;
 
-    ImFont* regular = dx11::riseFont();
-    ImFont* bold = dx11::hudFont();
-    if (!regular)
-        regular = ImGui::GetFont();
+    const auto [regular, bold] = chatFonts(fontIndex_);
+    const float size = chatTextSize(fontIndex_, fontSize_);
 
     std::vector<Run> runs = entry.runs;
     if (entry.repeat > 1)
@@ -492,7 +529,7 @@ void CustomChat::layoutEntry(Entry& entry, float width)
             const size_t stopRaw = run.text.find(' ', start);
             const size_t stop = (stopRaw == std::string::npos) ? run.text.size() : stopRaw + 1;
             const std::string piece = run.text.substr(start, stop - start);
-            const float pieceWidth = measureRun(regular, bold, fontSize_, piece, run.bold);
+            const float pieceWidth = measureRun(regular, bold, size, piece, run.bold);
             const bool isSpace = !piece.empty() && piece.front() == ' ';
 
             if (!isSpace && lineWidth > 0.0f && lineWidth + pieceWidth > width)
@@ -514,6 +551,7 @@ void CustomChat::layoutEntry(Entry& entry, float width)
         entry.lines.push_back(std::move(line));
 
     entry.layoutWidth = width;
+    entry.layoutFont = fontIndex_;
     entry.layoutFontSize = fontSize_;
     entry.layoutRepeat = entry.repeat;
 }
@@ -524,39 +562,37 @@ void CustomChat::drawRuns(ImDrawList* draw, ImVec2 pos,
     if (!draw || alpha <= 0.004f)
         return;
 
-    ImFont* regular = dx11::riseFont();
-    ImFont* bold = dx11::hudFont();
-    if (!regular)
-        regular = ImGui::GetFont();
+    const auto [regular, bold] = chatFonts(fontIndex_);
+    const float size = chatTextSize(fontIndex_, fontSize_);
 
     const float clampedAlpha = clampf(alpha, 0.0f, 1.0f);
-    float x = pos.x;
-
-    for (const Run& run : runs)
-    {
-        if (run.text.empty())
-            continue;
-        ImFont* font = (run.bold && bold) ? bold : regular;
-        if (!font)
-            continue;
-
-        ImU32 color = static_cast<ImU32>(run.color);
-        const int a = static_cast<int>(((color >> IM_COL32_A_SHIFT) & 0xFF) * clampedAlpha);
-        color = (color & ~IM_COL32_A_MASK) | (static_cast<ImU32>(a) << IM_COL32_A_SHIFT);
-
-        const ImVec2 origin(std::round(x), std::round(pos.y));
-        if (shadow_)
+    const float shift = pixelOffset(size);
+    const float y = std::round(pos.y + (fontSize_ - size) * 0.5f);
+    // Lay down the entire shadow before any foreground, including the
+    // generated angle brackets and adjacent server-formatted name segments.
+    auto drawLine = [&](bool shadow) {
+        float x = pos.x;
+        const float offset = shadow ? shift : 0.f;
+        for (const Run& run : runs)
         {
-            const float shift = std::max(1.f, std::round(fontSize_ / 8.f));
-            draw->AddText(font, fontSize_, ImVec2(origin.x + shift, origin.y + shift),
-                          IM_COL32(0, 0, 0, static_cast<int>(175.0f * clampedAlpha)),
+            if (run.text.empty())
+                continue;
+            ImFont* font = (run.bold && bold) ? bold : regular;
+            if (!font)
+                continue;
+            const auto a = static_cast<ImU32>(((run.color >> IM_COL32_A_SHIFT) & 0xFF) * clampedAlpha);
+            ImU32 color = (run.color & ~IM_COL32_A_MASK) | (a << IM_COL32_A_SHIFT);
+            if (shadow)
+                color = fontIndex_ == 1 ? minecraftShadow(color)
+                                        : IM_COL32(0, 0, 0, static_cast<int>(175.f * clampedAlpha));
+            draw->AddText(font, size, ImVec2(std::round(x) + offset, y + offset), color,
                           run.text.c_str(), run.text.c_str() + run.text.size());
+            x += measureRun(regular, bold, size, run.text, run.bold);
         }
-        draw->AddText(font, fontSize_, origin, color,
-                      run.text.c_str(), run.text.c_str() + run.text.size());
-
-        x += measureRun(regular, bold, fontSize_, run.text, run.bold);
-    }
+    };
+    if (shadow_)
+        drawLine(true);
+    drawLine(false);
 }
 
 int CustomChat::inputCallbackStub(ImGuiInputTextCallbackData* data)
@@ -689,11 +725,14 @@ void CustomChat::drawPanel(float openProgress, bool interactive)
         const ImVec2 inMin(winPos.x, inputY);
         const ImVec2 inMax(winPos.x + width, inputY + inputHeight);
 
+        // Let the rounded card and its shadow extend past the window clip.
+        draw->PushClipRectFullScreen();
         if (background_)
             drawGlassCard(draw, histMin, histMax, kCardRounding, 1.f,
                           io.DisplaySize.x, io.DisplaySize.y, true, glow_);
         else if (glow_)
             drawSoftBlackGlow(draw, histMin, histMax, kCardRounding, 1.f);
+        draw->PopClipRect();
 
         if (historyBoxH > padY * 2)
         {
@@ -708,6 +747,7 @@ void CustomChat::drawPanel(float openProgress, bool interactive)
                 ImVec2(histMax.x - padX + 2.0f, contentBottom + 2.0f),
                 true);
 
+            setChatSampling(draw, fontIndex_, true);
             for (int i = drawStart; i < drawEnd; ++i)
             {
                 const float distFromBottom = bottomIndex - static_cast<float>(i);
@@ -718,6 +758,7 @@ void CustomChat::drawPanel(float openProgress, bool interactive)
                 drawRuns(draw, ImVec2(histMin.x + padX, y), *dl.runs, dl.alpha);
             }
 
+            setChatSampling(draw, fontIndex_, false);
             draw->PopClipRect();
 
             // Subtle scrollbar indicator only when scrolled or overflowing
@@ -757,8 +798,9 @@ void CustomChat::drawPanel(float openProgress, bool interactive)
             drawSoftBlackGlow(draw, inMin, inMax, kInputRounding, alpha);
         if (interactive)
         {
-            ImFont* font = dx11::riseFont();
-            const float textH = font ? font->CalcTextSizeA(fontSize_, FLT_MAX, 0.0f, "A").y : ImGui::GetTextLineHeight();
+            ImFont* font = chatFonts(fontIndex_).regular;
+            const float size = chatTextSize(fontIndex_, fontSize_);
+            const float textH = font ? font->CalcTextSizeA(size, FLT_MAX, 0.0f, "A").y : ImGui::GetTextLineHeight();
             const float inputTextY = inMin.y + std::floor((inputHeight - textH) * 0.5f);
             ImGui::SetCursorScreenPos(ImVec2(inMin.x + padX, inputTextY));
             ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
@@ -768,10 +810,19 @@ void CustomChat::drawPanel(float openProgress, bool interactive)
             ImGui::PushStyleColor(ImGuiCol_NavCursor, IM_COL32(0, 0, 0, 0));
             ImGui::PushStyleColor(ImGuiCol_InputTextCursor, IM_COL32(0, 0, 0, 0));
             if (font)
-                ImGui::PushFont(font, fontSize_);
+                ImGui::PushFont(font, size);
             if (focusPending_)
                 ImGui::SetKeyboardFocusHere();
             ImGui::SetNextItemWidth(std::max(40.0f, contentWidth));
+            setChatSampling(draw, fontIndex_, true);
+            const bool pixelShadow = fontIndex_ == 1 && shadow_;
+            ImDrawListSplitter layers;
+            if (pixelShadow)
+            {
+                // Draw behind the edited text using this frame's buffer and scroll.
+                layers.Split(draw, 2);
+                layers.SetCurrentChannel(draw, 1);
+            }
             const bool submitted = ImGui::InputText(
                 "##custom_chat_input",
                 input_,
@@ -782,6 +833,21 @@ void CustomChat::drawPanel(float openProgress, bool interactive)
                     ImGuiInputTextFlags_CallbackHistory,
                 &CustomChat::inputCallbackStub,
                 this);
+            if (pixelShadow)
+            {
+                layers.SetCurrentChannel(draw, 0);
+                const auto* state = ImGui::GetInputTextState(ImGui::GetItemID());
+                const float scroll = state && ImGui::IsItemActive() ? state->Scroll.x : 0.f;
+                const float shift = pixelOffset(ImGui::GetFontSize());
+                const ImVec2 start = ImGui::GetItemRectMin();
+                const ImVec2 end = ImGui::GetItemRectMax();
+                draw->PushClipRect(start, ImVec2(end.x, end.y + shift), true);
+                draw->AddText(font, ImGui::GetFontSize(), ImVec2(start.x - scroll + shift, start.y + shift),
+                              minecraftShadow(ImGui::GetColorU32(ImGuiCol_Text)), input_);
+                draw->PopClipRect();
+                layers.Merge(draw);
+            }
+            setChatSampling(draw, fontIndex_, false);
             if (font)
                 ImGui::PopFont();
             ImGui::PopStyleColor(4);
@@ -895,11 +961,13 @@ void CustomChat::drawHud()
         ImVec2(boxMax.x - padX + 2.0f, boxMax.y - padY + 2.0f),
         true);
 
+    setChatSampling(draw, fontIndex_, true);
     for (size_t i = 0; i < activeLines.size(); ++i)
     {
         const float y = bottomY - padY - (static_cast<float>(i + 1) - offset) * lineHeight;
         drawRuns(draw, ImVec2(boxMin.x + padX, y), *activeLines[i].runs, hudBgAlpha_);
     }
+    setChatSampling(draw, fontIndex_, false);
     draw->PopClipRect();
 }
 
@@ -1002,6 +1070,8 @@ void CustomChat::onRender()
 
 void CustomChat::drawSettings()
 {
+    static const char* const fontNames[] = {"Product Sans", "Mojangles"};
+    widgets::CCombo("Font##customchat", &fontIndex_, fontNames, 2);
     widgets::CSlider("Font Size##customchat", &fontSize_, 11.0f, 26.0f, "%.0f");
     fontSize_ = std::round(fontSize_);
     widgets::CSlider("Width##customchat", &width_, 240.0f, 720.0f, "%.0f");
@@ -1029,6 +1099,7 @@ void CustomChat::drawSettings()
 nlohmann::json CustomChat::saveSettings() const
 {
     return {
+        {"font", fontIndex_},
         {"fontSize", fontSize_},
         {"width", width_},
         {"openHeight", panelHeight_},
@@ -1045,6 +1116,7 @@ nlohmann::json CustomChat::saveSettings() const
 
 void CustomChat::loadSettings(const nlohmann::json& j)
 {
+    fontIndex_ = j.value("font", 0) == 1 ? 1 : 0;
     fontSize_ = j.value("fontSize", fontSize_);
     width_ = j.value("width", j.value("panelWidth", width_));
     panelHeight_ = j.value("openHeight", j.value("panelHeight", panelHeight_));

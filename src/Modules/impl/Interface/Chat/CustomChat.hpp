@@ -45,6 +45,7 @@ private:
         int repeat = 1;
         double time = 0.0;
         float layoutWidth = -1.0f;
+        int layoutFont = -1;
         float layoutFontSize = -1.0f;
         int layoutRepeat = 0;
     };
@@ -102,6 +103,7 @@ private:
     std::deque<Entry> history_;
 
     // ---- settings ----
+    int fontIndex_ = 0;
     float fontSize_ = 16.0f;
     float width_ = 480.0f;
     float panelHeight_ = 240.0f;
