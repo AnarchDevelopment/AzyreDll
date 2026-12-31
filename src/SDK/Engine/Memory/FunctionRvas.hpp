@@ -9,6 +9,8 @@ namespace mc::off {
 // Native function RVAs verified for the active game build.
 namespace fn
 {
+    // LocalPlayer vtable +0x668. Applies the jump and sends the native jump action.
+    constexpr uintptr_t PlayerJumpFromGround = 0x4FDAC0;
     constexpr uintptr_t MinecraftClientTick = 0x04B360;
     // StartMenuScreenController::tick (slot 7). Used to recognize the real
     // title screen without guessing from the absence of a LocalPlayer.
