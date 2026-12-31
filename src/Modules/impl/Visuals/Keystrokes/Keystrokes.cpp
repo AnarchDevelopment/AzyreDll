@@ -102,7 +102,7 @@ void Keystrokes::onRender()
                                                 ImVec2(totalW, totalH));
 
     // Blur disponible (mismo patron que ArrayList)
-    bool hasBlur = blur::wanted() && blur::ready() && blur::srv();
+    bool hasBlur = blur::ready() && blur::srv();
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     float hue = static_cast<float>(ImGui::GetTime() * 0.1);
 

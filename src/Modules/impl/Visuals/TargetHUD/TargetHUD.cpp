@@ -800,7 +800,7 @@ void TargetHUD::drawCard(const LocalPlayer& local, const Actor& actor, float dt)
     const ImVec2 boxMax(boxMin.x + w, boxMin.y + h);
     const float radius = 12.0f * s * a;
     const float pad = 12.5f * s * a;
-    const bool hasBlur = blur::wanted() && blur::ready() && blur::srv();
+    const bool hasBlur = blur::ready() && blur::srv();
 
     widgets::SoftShadow(draw, boxMin, boxMax, radius, 24.0f * a, 8.0f * s);
     if (hasBlur && display.x > 0.0f && display.y > 0.0f)

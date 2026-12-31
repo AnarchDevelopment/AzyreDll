@@ -391,7 +391,7 @@ void NameTags::onRender()
         widgets::SoftShadow(d, p0, p1, 4.0f, 34.0f, 14.0f);
         if (blur_)
             blur::requestFullRate();
-        void* blurTexture = (blur_ && blur::wanted() && blur::ready()) ? blur::srv() : nullptr;
+        void* blurTexture = (blur_ && blur::ready()) ? blur::srv() : nullptr;
         if (blurTexture)
         {
             // Muestrear la sub-region del blur global para este rect.

@@ -308,7 +308,7 @@ void Notifications::renderRise(float dt)
     ImDrawList* d = ImGui::GetForegroundDrawList();
 
     // Blur detras del panel (Rise solo lo dibuja asentada: |d0-1| <= 0.045).
-    if (fabsf(d0 - 1.0f) <= 0.045f && blur::wanted() && blur::ready() && blur::srv())
+    if (fabsf(d0 - 1.0f) <= 0.045f && blur::ready() && blur::srv())
     {
         d->AddImageRounded(ImTextureRef((void*)blur::srv()), rMin, rMax,
                            ImVec2(rMin.x / io.DisplaySize.x, rMin.y / io.DisplaySize.y),

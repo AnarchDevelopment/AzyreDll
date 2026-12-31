@@ -181,7 +181,7 @@ void PotionHUD::onRender()
     if (cards_.empty())
         return;
 
-    bool hasBlur = blur::wanted() && blur::ready() && blur::srv();
+    bool hasBlur = blur::ready() && blur::srv();
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     ImFont* font = ImGui::GetFont();
     float rnd = 7.0f * scale_;

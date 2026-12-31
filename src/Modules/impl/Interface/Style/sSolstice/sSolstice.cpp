@@ -168,7 +168,7 @@ void render(float anim)
 
     // --- Backdrop: dim + blur + gradiente inferior (puerto de ModernGui) ---
     dl->AddRectFilled(ImVec2(0.0f, 0.0f), screen, IM_COL32(0, 0, 0, (int)(97.0f * fade)));
-    if (blur::wanted() && blur::ready() && blur::srv())
+    if (blur::ready() && blur::srv())
     {
         float a = clampf(gui::solsticeBlur() / 10.0f, 0.0f, 1.0f);
         dl->AddImage(ImTextureRef((void*)blur::srv()), ImVec2(0.0f, 0.0f), screen,

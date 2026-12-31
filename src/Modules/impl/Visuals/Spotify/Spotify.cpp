@@ -205,7 +205,7 @@ void Spotify::onRender()
     if (menu::hudEditing())
         alpha = 1.0f;
 
-    bool hasBlur = blur::wanted() && blur::ready() && blur::srv();
+    bool hasBlur = blur::ready() && blur::srv();
     float rnd = 10.0f * s;
 
     widgets::SoftShadow(d, boxMin, boxMax, rnd, 26.0f * alpha, 9.0f);

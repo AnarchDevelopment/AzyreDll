@@ -387,7 +387,7 @@ void render(float anim)
 
     // Aplicar el blur como base opaca. Una mezcla parcial con el framebuffer
     // nítido debajo produce ghosting y parece que el filtro no está blurreando.
-    if (blur::wanted() && blur::ready() && blur::srv())
+    if (blur::ready() && blur::srv())
     {
         fg->AddImage(ImTextureRef((void*)blur::srv()), ImVec2(0.0f, 0.0f), disp,
                      ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f),

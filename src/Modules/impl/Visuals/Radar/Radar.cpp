@@ -63,7 +63,7 @@ void Radar::onRender()
     ImVec2 rMax(pos.x + S, pos.y + S);
 
     // --- Fondo ---
-    if (blurBg_ && blur::wanted() && blur::ready() && blur::srv())
+    if (blurBg_ && blur::ready() && blur::srv())
     {
         d->AddImageRounded(ImTextureRef((void*)blur::srv()), rMin, rMax,
                            ImVec2(rMin.x / sw, rMin.y / sh),
