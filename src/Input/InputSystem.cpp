@@ -1,4 +1,3 @@
-#include "Input/MouseHook.hpp"
 #include "InputSystem.hpp"
 #include "KeySnapshot.hpp"
 
@@ -14,6 +13,7 @@
 #include <cstring>
 
 #ifdef _MSC_VER
+#include <CoreWindow.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.UI.Core.h>
 #include <winrt/Windows.System.h>
@@ -188,20 +188,19 @@ static ImGuiKey MapVkToImGuiKey(int vk)
 
 static void BuildKeyboardState(BYTE keyboardState[256])
 {
-    memset(keyboardState, 0, 256);
-    for (int i = 0; i < 256; i++)
-    {
-        SHORT s = GetAsyncKeyState(i);
-        if (s & 0x8000)
-            keyboardState[i] |= 0x80;
-        if (s & 0x0001)
-            keyboardState[i] |= 0x01;
-    }
+    // Use the same modifier sample as the press, including right Alt (AltGr).
+    for (int i = 0; i < 256; ++i)
+        keyboardState[i] = g_frameKeys.down(i) ? 0x80 : 0;
+    // Async low bits report recent presses, not the toggle state.
+    keyboardState[VK_CAPITAL] |= GetKeyState(VK_CAPITAL) & 1;
+    keyboardState[VK_NUMLOCK] |= GetKeyState(VK_NUMLOCK) & 1;
+    keyboardState[VK_SCROLL] |= GetKeyState(VK_SCROLL) & 1;
 }
 
 static HKL GetActiveKeyboardLayout()
 {
-    DWORD threadId = GetWindowThreadProcessId(GetForegroundWindow(), NULL);
+    HWND game = ResolveGameWindow();
+    DWORD threadId = GetWindowThreadProcessId(game ? game : GetForegroundWindow(), nullptr);
     if (threadId)
     {
         HKL hkl = GetKeyboardLayout(threadId);
@@ -209,33 +208,6 @@ static HKL GetActiveKeyboardLayout()
             return hkl;
     }
     return GetKeyboardLayout(0);
-}
-
-static unsigned short VKToAsciiFallback(int vk, const BYTE keyboardState[256])
-{
-    const bool shift = (keyboardState[VK_SHIFT] & 0x80) != 0;
-    const bool caps = (keyboardState[VK_CAPITAL] & 0x01) != 0;
-    const bool upper = shift ^ caps;
-
-    if (vk >= 'A' && vk <= 'Z')
-        return (unsigned short)(upper ? vk : vk + 32);
-    if (vk >= '0' && vk <= '9')
-        return (unsigned short)(shift ? ")!@#$%^&*("[vk - '0'] : vk);
-    if (vk == VK_SPACE)
-        return ' ';
-    if (vk == VK_OEM_1) return shift ? ':' : ';';
-    if (vk == VK_OEM_PLUS) return shift ? '+' : '=';
-    if (vk == VK_OEM_COMMA) return shift ? '<' : ',';
-    if (vk == VK_OEM_MINUS) return shift ? '_' : '-';
-    if (vk == VK_OEM_PERIOD) return shift ? '>' : '.';
-    if (vk == VK_OEM_2) return shift ? '?' : '/';
-    if (vk == VK_OEM_3) return shift ? '~' : '`';
-    if (vk == VK_OEM_4) return shift ? '{' : '[';
-    if (vk == VK_OEM_5) return shift ? '|' : '\\';
-    if (vk == VK_OEM_6) return shift ? '}' : ']';
-    if (vk == VK_OEM_7) return shift ? '"' : '\'';
-    if (vk == VK_OEM_102) return shift ? '|' : '\\';
-    return 0;
 }
 
 #ifdef _MSC_VER
@@ -340,6 +312,13 @@ void init()
             return;
         }
 
+        // UWP may parent the game window under ApplicationFrameHost.
+        if (auto interop = g_coreWindow.try_as<ICoreWindowInterop>())
+        {
+            HWND window = nullptr;
+            if (SUCCEEDED(interop->get_WindowHandle(&window)) && IsWindow(window))
+                g_gameWindow = window;
+        }
         g_ready = true;
 
         g_tokens.keyDown = g_coreWindow.KeyDown([&](CoreWindow const&, KeyEventArgs const&)
@@ -512,9 +491,8 @@ void updateFrame()
     {
         lastRealVisible = realVisible;
         MC_LOG("[Input] juego cursor visible=%d", realVisible ? 1 : 0);
-        // El juego acaba de mostrar su cursor (pantalla nativa). Si el puntero
-        // del sistema quedo fuera del cliente, se recentra una vez.
-        if (realVisible && !uiOwns)
+        // Re-enter the client only if the pointer was hidden outside it.
+        if (realVisible && g_windowActive.load())
             resyncGamePointer();
     }
 
@@ -568,6 +546,20 @@ void updateFrame()
 #endif
         }
     }
+    // Some UWP releases leave the mouse clipped to a single pixel.
+    // Only unlock a point inside this active game window.
+    if (uiOwns && g_windowActive.load() && g_gameWindow && GetActiveWindow() == g_gameWindow)
+    {
+        RECT clip{};
+        if (GetClipCursor(&clip) && clip.right - clip.left == 1 && clip.bottom - clip.top == 1)
+        {
+            POINT point{clip.left, clip.top};
+            RECT client{};
+            if (ScreenToClient(g_gameWindow, &point) && GetClientRect(g_gameWindow, &client) &&
+                PtInRect(&client, point))
+                ClipCursor(nullptr);
+        }
+    }
     if (uiOwns != lastUiOwns)
     {
         lastUiOwns = uiOwns;
@@ -587,7 +579,6 @@ void updateFrame()
 
     POINT p{};
     bool posValid = false;
-    float cursorScaleX = 1.0f, cursorScaleY = 1.0f;
     if (!gameplay && GetCursorPos(&p))
     {
         HWND under = WindowFromPoint(p);
@@ -606,8 +597,6 @@ void updateFrame()
                 {
                     float sx = io.DisplaySize.x / (float)rc.right;
                     float sy = io.DisplaySize.y / (float)rc.bottom;
-                    cursorScaleX = sx;
-                    cursorScaleY = sy;
                     p.x = (LONG)(p.x * sx);
                     p.y = (LONG)(p.y * sy);
                 }
@@ -637,8 +626,6 @@ void updateFrame()
                 {
                     float sx = io.DisplaySize.x > 0.0f ? io.DisplaySize.x / (float)rc.right : 1.0f;
                     float sy = io.DisplaySize.y > 0.0f ? io.DisplaySize.y / (float)rc.bottom : 1.0f;
-                    cursorScaleX = sx;
-                    cursorScaleY = sy;
                     p.x = (LONG)(cp.x * sx);
                     p.y = (LONG)(cp.y * sy);
                     posValid = true;
@@ -647,55 +634,16 @@ void updateFrame()
         }
     }
 
-    int mdx = 0, mdy = 0;
-    wheel::consumeMouseDelta(mdx, mdy);
-    mousehook::consumeMotion(mdx, mdy);
-
+    // Windows supplies absolute pointer coordinates for all Azyre panels.
+    // Outside the window, invalidate hover instead of clicking a stale widget.
     ImVec2 mousePos(-FLT_MAX, -FLT_MAX);
-    static ImVec2 virtualCursor(-FLT_MAX, -FLT_MAX);
-    static ImVec2 lastPhysical(-FLT_MAX, -FLT_MAX);
-    static bool virtualActive = false;
-    static bool rawCursorActive = false;
-    const ImVec2 physical = posValid ? ImVec2((float)p.x, (float)p.y)
-                                     : ImVec2(-FLT_MAX, -FLT_MAX);
-    if (uiOwns && g_windowActive.load() && !realVisible)
+    if (!gameplay && g_windowActive.load())
     {
-        if (!virtualActive)
-        {
-            virtualCursor = posValid ? physical :
-                ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f);
-            virtualActive = true;
-            rawCursorActive = false;
-        }
-        else if (mdx != 0 || mdy != 0)
-        {
-            rawCursorActive = true;
-            virtualCursor.x += (float)mdx * cursorScaleX;
-            virtualCursor.y += (float)mdy * cursorScaleY;
-        }
-        else if (!rawCursorActive && posValid && (physical.x != lastPhysical.x || physical.y != lastPhysical.y))
-        {
-            virtualCursor = physical;
-        }
-        virtualCursor.x = clampf(virtualCursor.x, 0.0f, (std::max)(0.0f, io.DisplaySize.x - 1.0f));
-        virtualCursor.y = clampf(virtualCursor.y, 0.0f, (std::max)(0.0f, io.DisplaySize.y - 1.0f));
-        mousePos = virtualCursor;
-    }
-    else
-    {
-        virtualActive = false;
         if (posValid)
-            mousePos = physical;
-        else if (g_windowActive.load() && g_lastValidMouse.x > -FLT_MAX)
+            mousePos = ImVec2(float(p.x), float(p.y));
+        else if (!uiOwns)
             mousePos = g_lastValidMouse;
     }
-    lastPhysical = physical;
-
-    // ImGui's modern input queue owns mouse state. Direct writes to
-    // io.MousePos/MouseDown are not reliable with the 1.92 backend and can
-    // leave every custom control visually present but impossible to click.
-    if (gameplay)
-        mousePos = ImVec2(-FLT_MAX, -FLT_MAX);
     io.AddMousePosEvent(mousePos.x, mousePos.y);
 
     if (posValid)
@@ -740,7 +688,7 @@ void updateFrame()
         const int vk = mouseVirtualKeys[button];
         // A gameplay click belongs to Bedrock. Do not queue it again for a
         // hidden ImGui window or synthesize a press when a menu opens mid-hold.
-        const bool deliver = g_frameKeys.uiButton(vk, sentDown[button]);
+        const bool deliver = (!uiOwns || g_windowActive.load()) && g_frameKeys.uiButton(vk, sentDown[button]);
         if (sentDown[button] != deliver)
         {
             io.AddMouseButtonEvent(button, deliver);
@@ -792,10 +740,15 @@ void updateFrame()
 
     io.MouseDrawCursor = false;
 
-    io.KeyCtrl = g_frameKeys.down(VK_CONTROL);
-    io.KeyShift = g_frameKeys.down(VK_SHIFT);
-    io.KeyAlt = g_frameKeys.down(VK_MENU);
-    io.KeySuper = g_frameKeys.down(VK_LWIN) || g_frameKeys.down(VK_RWIN);
+    io.AddKeyEvent(ImGuiMod_Ctrl, g_frameKeys.down(VK_CONTROL));
+    io.AddKeyEvent(ImGuiMod_Shift, g_frameKeys.down(VK_SHIFT));
+    io.AddKeyEvent(ImGuiMod_Alt, g_frameKeys.down(VK_MENU));
+    io.AddKeyEvent(ImGuiMod_Super, g_frameKeys.down(VK_LWIN) || g_frameKeys.down(VK_RWIN));
+
+    // UWP can consume WM_CHAR even when the message hooks are installed.
+    // Use one text source and suppress the post-close keygate grace period.
+    const bool translateKeys = wantChars && g_windowActive.load() &&
+                               (keygate::panelOpen() || !keygate::shouldCaptureKeyboard());
 
     BYTE keyboardState[256];
     bool ksBuilt = false;
@@ -820,8 +773,9 @@ void updateFrame()
                 io.AddKeyEvent(imKey, false);
         }
 
-        if (pressed && wantChars && i > VK_XBUTTON2 &&
-            i != VK_SHIFT && i != VK_CONTROL && i != VK_MENU && i != VK_LWIN && i != VK_RWIN)
+        if (pressed && translateKeys && i > VK_XBUTTON2 &&
+            i != VK_SHIFT && i != VK_CONTROL && i != VK_MENU && i != VK_LWIN && i != VK_RWIN &&
+            !(i >= VK_LSHIFT && i <= VK_RMENU))
         {
             if (!ksBuilt)
             {
@@ -831,20 +785,13 @@ void updateFrame()
             if (!layout)
                 layout = GetActiveKeyboardLayout();
 
-            UINT scan = MapVirtualKey((UINT)i, MAPVK_VK_TO_VSC);
-            WCHAR buffer[4];
-            int result = ToUnicodeEx((UINT)i, scan, keyboardState, buffer, 4, 0, layout);
-            if (result > 0)
-            {
-                for (int j = 0; j < result; j++)
-                    io.AddInputCharacterUTF16((unsigned short)buffer[j]);
-            }
-            else
-            {
-                unsigned short c = VKToAsciiFallback(i, keyboardState);
-                if (c)
-                    io.AddInputCharacterUTF16(c);
-            }
+            const UINT scan = MapVirtualKeyExW(i, MAPVK_VK_TO_VSC, layout);
+            WCHAR buffer[8]{};
+            const int count = ToUnicodeEx(i, scan, keyboardState, buffer, 8, 0, layout);
+            // A negative count leaves a dead key pending for Windows to compose.
+            // Zero means this layout has no text for the combination.
+            for (int j = 0; j < count; ++j)
+                io.AddInputCharacterUTF16(buffer[j]);
         }
     }
 }

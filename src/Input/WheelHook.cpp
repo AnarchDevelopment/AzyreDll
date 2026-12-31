@@ -15,10 +15,6 @@ static HHOOK g_hook = nullptr;
 static HANDLE g_thread = nullptr;
 static DWORD g_threadId = 0;
 static std::atomic<int> g_units{0};
-// Movimiento relativo acumulado del mouse. Se consume una vez por frame desde la
-// UI (cursor virtual) y se descarta cuando la UI no captura.
-static std::atomic<int> g_mouseDx{0};
-static std::atomic<int> g_mouseDy{0};
 static std::atomic<int> g_lastSource{-1};
 static std::atomic<unsigned long long> g_lastSourceTime{0};
 // user32's RAWINPUT wrappers call into win32u on this thread. Only process the
@@ -181,13 +177,6 @@ static void parseRawMouse(const rawx::RawInput* raw)
     {
         short delta = (short)raw->data.mouse.usButtonData;
         feedWheelRaw(delta);
-    }
-    // Movimiento relativo: la unica fuente de posicion fiable mientras el
-    // puntero del CoreWindow esta oculto (Windows congela GetCursorPos).
-    if (raw->data.mouse.lLastX != 0 || raw->data.mouse.lLastY != 0)
-    {
-        g_mouseDx.fetch_add(raw->data.mouse.lLastX, std::memory_order_relaxed);
-        g_mouseDy.fetch_add(raw->data.mouse.lLastY, std::memory_order_relaxed);
     }
 }
 
@@ -385,12 +374,6 @@ void setModule(void* moduleHandle)
     g_module = static_cast<HMODULE>(moduleHandle);
 }
 
-void consumeMouseDelta(int& dx, int& dy)
-{
-    dx = g_mouseDx.exchange(0, std::memory_order_relaxed);
-    dy = g_mouseDy.exchange(0, std::memory_order_relaxed);
-}
-
 float lastValue()
 {
     return g_lastValue;
@@ -553,9 +536,9 @@ static bool installMessageHooks()
                                       reinterpret_cast<LPVOID*>(&oGet), &g_getTarget);
 
     if (s1 == MH_OK && g_peekTarget)
-        MH_EnableHook(g_peekTarget);
+        s1 = MH_EnableHook(g_peekTarget);
     if (s2 == MH_OK && g_getTarget)
-        MH_EnableHook(g_getTarget);
+        s2 = MH_EnableHook(g_getTarget);
 
     g_msgHooked = (s1 == MH_OK) || (s2 == MH_OK);
     if (g_msgHooked)
