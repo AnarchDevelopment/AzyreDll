@@ -70,26 +70,26 @@ void startMenuBackground(ID3D11RenderTargetView* dst, UINT w, UINT h,
     g_context->PSSetConstantBuffers(0, 1, &nullCb);
 }
 
-void motionBlur(ID3D11ShaderResourceView* cur, ID3D11ShaderResourceView* prev,
+bool motionBlur(ID3D11ShaderResourceView* cur, ID3D11ShaderResourceView* prev,
                 ID3D11RenderTargetView* dst, UINT w, UINT h, float blendFactor, int mode,
-                ID3D11ShaderResourceView* history, unsigned int count, unsigned int oldest,
+                ID3D11ShaderResourceView* history, unsigned int count, const float* weights,
                 ID3D11RenderTargetView* display)
 {
-    if (!g_motionBlurPS || !cur || !prev || !dst)
-        return;
+    if (!g_motionBlurPS || !cur || !prev || !dst ||
+        (mode == 1 && (!history || !weights || !count || count > 8)))
+        return false;
 
-    // Buffer de 96 bytes (24 floats): blendFactor en float 20 (MotionBlurParams.x)
+    // First two float4s hold the physical slice weights for V4.
     float params[24] = {};
-    params[0] = 1.0f / (float)w;
-    params[1] = 1.0f / (float)h;
     params[20] = blendFactor;
     params[21] = static_cast<float>(mode);
     params[22] = static_cast<float>(count);
-    params[23] = static_cast<float>(oldest);
+    if (weights)
+        memcpy(params, weights, sizeof(float) * 8);
 
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (FAILED(g_context->Map(g_blurCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
-        return;
+        return false;
     memcpy(mapped.pData, params, sizeof(params));
     g_context->Unmap(g_blurCB, 0);
 
@@ -116,6 +116,7 @@ void motionBlur(ID3D11ShaderResourceView* cur, ID3D11ShaderResourceView* prev,
 
     ID3D11ShaderResourceView* nullSrvs[3] = {};
     g_context->PSSetShaderResources(0, 3, nullSrvs);
+    return true;
 }
 
 void gauss(ID3D11ShaderResourceView* src, ID3D11RenderTargetView* dst,

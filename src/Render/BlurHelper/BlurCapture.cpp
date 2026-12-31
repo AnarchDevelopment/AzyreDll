@@ -45,7 +45,7 @@ void release()
 }
 
 ID3D11ShaderResourceView* find(ID3D11RenderTargetView* boundRtv, bool* outFlip,
-                               bool useSwapChain)
+                               bool useSwapChain, ID3D11RenderTargetView* display)
 {
     static bool s_logInfo = false;
     static bool s_logGetBuffer = false;
@@ -78,8 +78,7 @@ ID3D11ShaderResourceView* find(ID3D11RenderTargetView* boundRtv, bool* outFlip,
     // (MotionBlur::CopyBackbufferToSRV) — funciona tambien con backbuffers
     // flip-model en este juego. La textura conserva el formato del
     // backbuffer (CopyResource lo exige) y el SRV usa formato tipado.
-    // SUSPENDIDA con pantallas del juego abiertas (useSwapChain=false):
-    // ninguna operacion sobre el swap chain durante la composicion XAML.
+    // The overlay owns a valid RTV even when the game has unbound its targets.
     // ------------------------------------------------------------------
     ID3D11Texture2D* bb = nullptr;
     if (useSwapChain)
@@ -90,7 +89,17 @@ ID3D11ShaderResourceView* find(ID3D11RenderTargetView* boundRtv, bool* outFlip,
             BD_LOG_ONCE(s_logGetBuffer, "[Backdrop] GetBuffer failed: 0x%08X", hr);
         }
     }
-    if (useSwapChain && SUCCEEDED(hr))
+    else if (display)
+    {
+        ID3D11Resource* resource = nullptr;
+        display->GetResource(&resource);
+        if (resource)
+        {
+            hr = resource->QueryInterface(IID_PPV_ARGS(&bb));
+            resource->Release();
+        }
+    }
+    if (SUCCEEDED(hr) && bb)
     {
         D3D11_TEXTURE2D_DESC bd = {};
         bb->GetDesc(&bd);
@@ -98,7 +107,7 @@ ID3D11ShaderResourceView* find(ID3D11RenderTargetView* boundRtv, bool* outFlip,
 
         bool flip = false;
         IDXGISwapChain1* sc1 = nullptr;
-        if (SUCCEEDED(g_swapChain->QueryInterface(__uuidof(IDXGISwapChain1), (void**)&sc1)))
+        if (useSwapChain && SUCCEEDED(g_swapChain->QueryInterface(__uuidof(IDXGISwapChain1), (void**)&sc1)))
         {
             DXGI_SWAP_CHAIN_DESC1 d1 = {};
             sc1->GetDesc1(&d1);
@@ -117,12 +126,13 @@ ID3D11ShaderResourceView* find(ID3D11RenderTargetView* boundRtv, bool* outFlip,
 
         // Composition swapchains often omit shader input. Avoid a failed
         // device call on every frame before taking the copy path.
-        hr = (bd.BindFlags & D3D11_BIND_SHADER_RESOURCE)
+        hr = useSwapChain && !msaa && (bd.BindFlags & D3D11_BIND_SHADER_RESOURCE)
             ? g_device->CreateShaderResourceView(bb, nullptr, &src) : E_INVALIDARG;
         if (FAILED(hr) || !src)
         {
             src = nullptr;
-            BD_LOG_ONCE(s_logDirect, "[Backdrop] Direct SRV failed: 0x%08X", hr);
+            if (useSwapChain)
+                BD_LOG_ONCE(s_logDirect, "[Backdrop] Direct SRV failed: 0x%08X", hr);
 
             bd.SampleDesc.Count = 1;
             bd.SampleDesc.Quality = 0;

@@ -331,9 +331,8 @@ float4 PSGlass(VSOut input) : SV_Target
 }
 )";
 
-// Current uses EMA. V4 independently implements Flarial's ordered raw-frame
-// composition: https://github.com/flarialmc/dll-oss/tree/main/src/Client/Module/Modules/MotionBlur
-// Adaptive rejects strong color changes.
+// Current uses fixed per-frame retention. V4 samples unfiltered history
+// with per-slice weights based on the actual capture timestamps.
 static const char* kMotionBlurPS = R"(
 Texture2D currentTex : register(t0);
 Texture2D prevTex : register(t1);
@@ -341,47 +340,49 @@ Texture2DArray historyTex : register(t2);
 SamplerState srcSamp : register(s0);
 cbuffer BlurParams : register(b0)
 {
-    float4 TexelDir;
-    float4 TintOpacity;
-    float4 RectBounds;
-    float4 GlassParams;
-    float4 GlassAlpha;
-    float4 MotionBlurParams; // strength, mode, frame count, oldest slice
+    float4 Weights[2];
+    float4 Padding[3];
+    float4 MotionBlurParams;
 };
 struct VSOut
 {
     float4 pos : SV_Position;
     float2 uv : TEXCOORD0;
 };
+float changeOf(float3 a, float3 b)
+{
+    float3 diff = abs(a - b);
+    return max(diff.r, max(diff.g, diff.b));
+}
 float4 motionColor(VSOut input)
 {
     float3 cur = currentTex.Sample(srcSamp, input.uv).rgb;
     float weight = MotionBlurParams.x;
     if (MotionBlurParams.y > 0.5f && MotionBlurParams.y < 1.5f)
     {
-        int count = (int)MotionBlurParams.z;
-        int oldest = (int)MotionBlurParams.w;
-        float3 result = cur;
-        float alpha = min(0.99f, 0.35f * weight / 0.75f);
+        float3 sum = 0;
+        float total = 0;
         [loop]
-        for (int i = 0; i < count; ++i)
+        for (int i = 0; i < (int)MotionBlurParams.z; ++i)
         {
-            int slice = oldest + i;
-            if (slice >= count) slice -= count;
-            float3 frame = historyTex.Sample(srcSamp, float3(input.uv, slice)).rgb;
-            result = lerp(result, frame, alpha);
-            alpha *= 0.85f;
+            float3 frame = historyTex.SampleLevel(srcSamp, float3(input.uv, i), 0).rgb;
+            float w = Weights[i / 4][i % 4] * (1 - smoothstep(0.28f, 0.75f, changeOf(cur, frame)));
+            sum += frame * w;
+            total += w;
         }
-        return float4(result, 1.0f);
+        return float4(lerp(cur, sum / max(total, 0.0001f), weight * saturate(total)), 1);
     }
     float3 prev = prevTex.Sample(srcSamp, input.uv).rgb;
-    if (MotionBlurParams.y >= 1.5f)
-    {
-        float3 diff = abs(cur - prev);
-        float change = max(diff.r, max(diff.g, diff.b));
-        weight *= lerp(1.0f, 0.20f, smoothstep(0.12f, 0.70f, change));
-    }
-    return float4(lerp(cur, prev, weight), 1.0f);
+    // Preserve the original trail across moving high-contrast edges.
+    // Scene transitions are already handled before the history is sampled.
+    if (MotionBlurParams.y < 0.5f)
+        return float4(lerp(cur, prev, weight), 1.0f);
+
+    float reject = smoothstep(0.10f, 0.62f, changeOf(cur, prev));
+    float3 mixed = lerp(cur, prev, weight * (1 - reject));
+    // Advance at least one UNORM step to avoid permanently stuck low-contrast trails.
+    float3 stepSize = min(abs(cur - prev), 1.0f / 255.0f);
+    return float4(prev + sign(cur - prev) * max(abs(mixed - prev), stepSize), 1);
 }
 // Target 1 is bound only for a compatible, independent backbuffer.
 void PSMotionBlur(VSOut input, out float4 history : SV_Target0, out float4 display : SV_Target1)

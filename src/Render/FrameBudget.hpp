@@ -6,70 +6,22 @@
 
 namespace mc::pacing {
 
-// Preserve the native response curve. Only reduce its effective gain
-// above the original 60 Hz cadence, without editing serialized Options.
-inline float mouseScale(float gain, float fps)
+struct TurnDelta
 {
-    if (!(gain > 0.f) || !std::isfinite(gain) || !(fps > 60.f) || !std::isfinite(fps))
-        return 1.f;
-    const float effective = gain * (60.f / fps);
-    return effective / gain;
-}
+    float pitch, yaw;
 
-// Sample successful presents on the input thread. The HUD's 500 ms
-// reading is only for display and must not step the gain during a sweep.
-struct MouseResponse
-{
-    double last = -1, start = 0, motion = -1;
-    std::uint64_t baseline = 0;
-    float rate = 0, scale = 1;
-    bool adjusting = false;
-
-    float update(double now, std::uint64_t frames, float gain)
+    TurnDelta mouseTurn() const
     {
-        if (last < 0 || now < last || now - last > 0.5 || frames < baseline)
-        {
-            // Keep the last known gain across UI pauses. The next sample
-            // will use only frames presented since returning to gameplay.
-            const float previous = scale;
-            *this = {};
-            scale = previous;
-            last = start = now;
-            baseline = frames;
-            return scale;
-        }
-        const double dt = now - last;
-        last = now;
-        const double span = now - start;
-        if (span >= 0.16)
-        {
-            const float hz = static_cast<float>((frames - baseline) / span);
-            if (hz > 0)
-                rate = rate == 0 ? hz : rate + (hz - rate) * float(-std::expm1(-span / 0.7));
-            baseline = frames;
-            start = now;
-        }
-        if (rate <= 0 || dt <= 0)
-            return scale;
-        const float target = mouseScale(gain, rate);
-        const float error = std::abs(target - scale) / scale;
-        const bool moving = motion >= 0 && now - motion < 0.15;
-        // Lock ordinary FPS variations throughout a gesture. A sustained
-        // mode change (e.g. 60 -> 180) must still converge while tracking.
-        if (error < (adjusting ? 0.008f : 0.03f))
-        {
-            adjusting = false;
-            return scale;
-        }
-        if (error >= 0.22f)
-            adjusting = true;
-        if (moving && !adjusting)
-            return scale;
-        const double tau = moving ? 0.55 : 0.22;
-        scale += (target - scale) * float(-std::expm1(-dt / tau));
-        return scale;
+        // Fixed gain after the game's sensitivity curve, independent of frame count.
+        constexpr float gain = 2.f;
+        return {pitch * gain, yaw * gain};
     }
 };
+
+inline bool needsMouseReset(int mode, TurnDelta pending)
+{
+    return mode == 1 && (pending.pitch != 0.f || pending.yaw != 0.f);
+}
 
 // A drain ends in false even when it just delivered a button or delta.
 // Preserve that earlier result for the entire extra frame.

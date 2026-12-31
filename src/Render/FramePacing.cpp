@@ -4,6 +4,7 @@
 #include "Framework/Log.hpp"
 #include "Framework/Memory.hpp"
 #include "Input/KeySnapshot.hpp"
+#include "Input/InputSystem.hpp"
 #include "GUI/Menu.hpp"
 #include "Render/DX11.hpp"
 #include "Render/FrameBudget.hpp"
@@ -51,10 +52,10 @@ thread_local bool inExtraFrame = false;
 using Drain = bool(__fastcall*)(void*);
 using Update = void(__fastcall*)(void*);
 Drain drain = nullptr;
-Update poll = nullptr, dispatch = nullptr;
+Update poll = nullptr;
 std::atomic<bool> inputInstalled{false};
 thread_local InputBatch batch;
-thread_local bool reused = false;
+thread_local bool mouseSampled = false, mouseMoved = false, mouseReset = false;
 
 bool __fastcall drainOne(void* platform)
 {
@@ -70,78 +71,81 @@ bool repeatInput()
            input::frameKeys().gameplay && !menu::uiOwnsInput();
 }
 
+// 0.15.10 WinRT input host. The end of poll dispatches capture (1) or
+// release (2) to the CoreWindow thread and clears the consumed request.
+// Keep the game's intended capture pending until the last overlay closes.
+bool cursorSupported = false;
+constexpr int kCapture = 1, kRelease = 2;
+
 void __fastcall pollDevices(void* devices)
 {
-    if (!repeatInput())
-        poll(devices);
-}
-
-using Axis = void(__fastcall*)(void*, unsigned, float, float);
-constexpr uintptr_t kAxis = 0x789410;
-constexpr uintptr_t kMouseReturn = 0x78B41B;
-Axis axis = nullptr;
-thread_local MouseResponse response;
-thread_local float mouseFactor = 0.f;
-
-void __fastcall queueAxis(void* queue, unsigned id, float dx, float dy)
-{
-    if (id == 1 && mouseFactor > 0.f &&
-        reinterpret_cast<uintptr_t>(_ReturnAddress()) == mem::resolve(kMouseReturn))
-    {
-        if (dx != 0.f || dy != 0.f)
-            response.motion = response.last;
-        dx *= mouseFactor;
-        dy *= mouseFactor;
-    }
-    axis(queue, id, dx, dy);
-}
-
-float gameplayScale()
-{
-    if (!dx11::unlockFps() || !input::frameKeys().gameplay || menu::uiOwnsInput() ||
-        !Game::get().localFound())
-    {
-        if (!dx11::unlockFps() || !Game::get().localFound())
-            response = {};
-        return 0.f;
-    }
-    const auto options = Game::get().client().optionsAddr();
-    if (!options)
-        return response.scale;
-    const float gain = mem::read<float>(options + off::options::SensitivityGain);
-    static thread_local auto next = dx11::FrameMeter::Clock::time_point{};
-    const auto now = dx11::FrameMeter::Clock::now();
-    const double seconds = std::chrono::duration<double>(now.time_since_epoch()).count();
-    const float scale = response.update(seconds, dx11::presentedFrames(), gain);
-    if (now >= next)
-    {
-        next = now + std::chrono::seconds(10);
-        MC_LOG("[UnlockFPS] sensitivity=%.3f gain=%.3f filteredFPS=%.1f mouseScale=%.3f",
-               mem::read<float>(options + off::options::Sensitivity), gain, response.rate, scale);
-    }
-    return scale;
-}
-
-void __fastcall dispatchInput(void* manager)
-{
     if (repeatInput())
-        reused = true;
-    else
+        return;
+    if (!cursorSupported || !devices || !menu::uiOwnsInput() || !input::windowActive())
+        return poll(devices);
+
+    auto* host = static_cast<unsigned char*>(devices);
+    auto* request = reinterpret_cast<volatile LONG*>(host + 0x74);
+    const LONG wanted = *request;
+    const bool captured = host[0x71] != 0;
+    if (wanted == kRelease || (wanted == 0 && !captured))
+        return poll(devices);
+
+    // The dispatcher is asynchronous. Avoid posting the same release for
+    // every extra XAML frame while the first one is still queued.
+    static thread_local ULONGLONG retryAt = 0;
+    const auto now = GetTickCount64();
+    const LONG temporary = captured && now >= retryAt ? kRelease : 0;
+    if ((wanted != 0 && wanted != kCapture) ||
+        InterlockedCompareExchange(request, temporary, wanted) != wanted)
+        return poll(devices);
+    if (temporary == kRelease)
     {
-        struct Restore
-        {
-            float previous = mouseFactor;
-            ~Restore() { mouseFactor = previous; }
-        } restore;
-        mouseFactor = gameplayScale();
-        dispatch(manager);
+        retryAt = now + 100;
+        MC_LOG("[Input] requesting native Windows cursor");
+    }
+    __try { poll(devices); }
+    __finally
+    {
+        // A new native screen may have queued its own release during poll.
+        InterlockedCompareExchange(request, kCapture, 0);
     }
 }
 
-constexpr uintptr_t kDrain = 0x6BCBB0, kPoll = 0x3EF4A0, kDispatch = 0x781DB0;
+// 0x179250 already applies the native sensitivity curve and consumes the
+// current delta. The default turn path adds it to +1EC before applying it,
+// but the caller only clears that pair conditionally at 0x179522.
+using Turn = void(__fastcall*)(void*, const int*, float, float, float);
+constexpr uintptr_t kTurn = 0x179570;
+constexpr uintptr_t kTurnReturn = 0x1794E2;
+constexpr uintptr_t kPendingTurn = 0x1EC;
+Turn turn = nullptr;
+
+void __fastcall applyTurn(void* controller, const int* mode, float pitch, float yaw, float time)
+{
+    if (reinterpret_cast<uintptr_t>(_ReturnAddress()) == mem::resolve(kTurnReturn) &&
+        dx11::unlockFps() && *mode == 1 && input::frameKeys().gameplay &&
+        !menu::uiOwnsInput() && Game::get().localFound())
+    {
+        const auto delta = TurnDelta{pitch, yaw}.mouseTurn();
+        pitch = delta.pitch;
+        yaw = delta.yaw;
+        mouseSampled = true;
+        mouseMoved |= pitch != 0.f || yaw != 0.f;
+        const auto address = reinterpret_cast<uintptr_t>(controller) + kPendingTurn;
+        TurnDelta pending{};
+        if (mem::rawRead(&pending, address, sizeof(pending)) && needsMouseReset(*mode, pending))
+        {
+            const TurnDelta zero{};
+            mouseReset |= mem::rawWrite(address, &zero, sizeof(zero));
+        }
+    }
+    turn(controller, mode, pitch, yaw, time);
+}
+
+constexpr uintptr_t kDrain = 0x6BCBB0, kPoll = 0x3EF4A0;
 constexpr uint8_t drainBytes[] = {0x48,0x8B,0xC4,0x56,0x57,0x41,0x54,0x41,0x56,0x41,0x57};
 constexpr uint8_t pollBytes[] = {0x40,0x56,0x48,0x83,0xEC,0x30,0x48,0x89,0x5C,0x24,0x48};
-constexpr uint8_t dispatchBytes[] = {0x48,0x8B,0xC4,0x55,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57};
 
 template<class Fn>
 bool installInput(uintptr_t rva, Fn replacement, Fn& trampoline)
@@ -214,7 +218,7 @@ void __fastcall rendering(void* self, void* sender, void* args)
             break;
         before = dx11::presentedFrames();
         batch = {};
-        reused = false;
+        mouseSampled = mouseMoved = mouseReset = false;
         const auto player = Game::get().localPlayer();
         const float yaw = player.yaw();
         inExtraFrame = true;
@@ -226,19 +230,20 @@ void __fastcall rendering(void* self, void* sender, void* args)
         cost = Milliseconds(end - now).count();
         // Count residual yaw changes without writing to the player or
         // altering controller sensitivity, recoil or server corrections.
-        static thread_local unsigned samples = 0, skipped = 0, turned = 0;
-        if (reused && Game::get().localFound())
+        static thread_local unsigned samples = 0, idle = 0, resets = 0, turned = 0;
+        if (mouseSampled && !mouseMoved && Game::get().localFound())
         {
-            ++skipped;
+            ++idle;
+            resets += mouseReset;
             const float delta = Game::get().localPlayer().yaw() - yaw;
             if (std::abs(std::remainder(delta, 360.f)) > 0.001f)
                 ++turned;
         }
         if (++samples == 1024)
         {
-            MC_LOG("[UnlockFPS] extras=%u inputReused=%u yawChangedOnReuse=%u",
-                   samples, skipped, turned);
-            samples = skipped = turned = 0;
+            MC_LOG("[UnlockFPS] extras=%u turnIdle=%u idleResets=%u yawChangedOnIdle=%u",
+                   samples, idle, resets, turned);
+            samples = idle = resets = turned = 0;
         }
         budget.observe(cost);
         now = end;
@@ -257,6 +262,11 @@ void install()
 {
     if (target)
         return;
+    constexpr uint8_t cursorBranch[] = {0x8B,0x46,0x74,0x83,0xF8,0x01,0x75,0x13,0x80,0x7E,0x71,0x00};
+    constexpr uint8_t releaseBranch[] = {0x83,0xF8,0x02,0x75,0x13,0x80,0x7E,0x71,0x00,0x74,0x0D};
+    cursorSupported = matches(0x3EF56F, cursorBranch) && matches(0x3EF58A, releaseBranch);
+    const bool pollReady = poll || (matches(kPoll, pollBytes) && installInput(kPoll, pollDevices, poll));
+    MC_LOG("[Input] native cursor routing=%d", pollReady && cursorSupported);
     if (!matches(kRenderingCallback, kCallbackBytes))
     {
         MC_LOG("[UnlockFPS] XAML callback signature mismatch, skipping");
@@ -265,16 +275,15 @@ void install()
     auto* callback = reinterpret_cast<void*>(mem::resolve(kRenderingCallback));
     if (hook::create(callback, reinterpret_cast<void*>(&rendering), reinterpret_cast<void**>(&original)))
         target = callback;
-    const bool inputReady = target && matches(kDrain, drainBytes) && matches(kPoll, pollBytes) &&
-        matches(kDispatch, dispatchBytes) && installInput(kDrain, drainOne, drain) &&
-        installInput(kPoll, pollDevices, poll) && installInput(kDispatch, dispatchInput, dispatch);
-    constexpr uint8_t axisBytes[] = {0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x40};
-    constexpr uint8_t mouseCall[] = {0xE8,0xF5,0xDF,0xFF,0xFF};
-    const bool mouseReady = inputReady && matches(kAxis, axisBytes) &&
-        matches(kMouseReturn - 5, mouseCall) && installInput(kAxis, queueAxis, axis);
-    MC_LOG("[UnlockFPS] mouse compensation installed=%d", mouseReady);
+    const bool inputReady = target && pollReady && matches(kDrain, drainBytes) &&
+        installInput(kDrain, drainOne, drain);
+    constexpr uint8_t turnBytes[] = {0x48,0x89,0x5C,0x24,0x10,0x57,0x48,0x83,0xEC,0x40,0x48,0x8B,0x41,0x28};
+    constexpr uint8_t turnCall[] = {0xE8,0x8E,0x00,0x00,0x00};
+    const bool mouseReady = target && matches(kTurn, turnBytes) &&
+        matches(kTurnReturn - 5, turnCall) && installInput(kTurn, applyTurn, turn);
+    MC_LOG("[UnlockFPS] mouse turn reset installed=%d", mouseReady);
     inputInstalled.store(inputReady, std::memory_order_release);
-    MC_LOG("[UnlockFPS] XAML callback installed=%d inputReuse=%d", target != nullptr, inputReady);
+    MC_LOG("[UnlockFPS] XAML callback installed=%d pollReuse=%d", target != nullptr, inputReady);
 }
 
 void uninstall()
@@ -282,12 +291,11 @@ void uninstall()
     inputInstalled.store(false, std::memory_order_release);
     if (target)
         hook::remove(target);
-    if (dispatch) hook::remove(reinterpret_cast<void*>(mem::resolve(kDispatch)));
     if (poll) hook::remove(reinterpret_cast<void*>(mem::resolve(kPoll)));
     if (drain) hook::remove(reinterpret_cast<void*>(mem::resolve(kDrain)));
-    if (axis) hook::remove(reinterpret_cast<void*>(mem::resolve(kAxis)));
-    axis = nullptr;
-    dispatch = poll = nullptr;
+    if (turn) hook::remove(reinterpret_cast<void*>(mem::resolve(kTurn)));
+    turn = nullptr;
+    poll = nullptr;
     drain = nullptr;
     target = nullptr;
     original = nullptr;

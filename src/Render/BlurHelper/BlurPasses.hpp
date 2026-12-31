@@ -12,10 +12,10 @@ void startMenuBackground(ID3D11RenderTargetView* dst, UINT w, UINT h,
                          float timeSeconds);
 
 // MotionBlur (arst-motion-blur): mix(cur, prev, blendFactor)
-void motionBlur(ID3D11ShaderResourceView* cur, ID3D11ShaderResourceView* prev,
+bool motionBlur(ID3D11ShaderResourceView* cur, ID3D11ShaderResourceView* prev,
                 ID3D11RenderTargetView* dst, UINT w, UINT h, float blendFactor, int mode,
                 ID3D11ShaderResourceView* history = nullptr, unsigned int count = 0,
-                unsigned int oldest = 0, ID3D11RenderTargetView* display = nullptr);
+                const float* weights = nullptr, ID3D11RenderTargetView* display = nullptr);
 
 // Gaussiano separable de 9 taps: dirX/dirY (1,0) horizontal, (0,1) vertical.
 void gauss(ID3D11ShaderResourceView* src, ID3D11RenderTargetView* dst,

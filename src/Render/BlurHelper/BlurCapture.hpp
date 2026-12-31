@@ -12,13 +12,9 @@ namespace mc::blur::capture {
 //   4. SRVs residuales del pixel shader
 // Devuelve un SRV a liberar con releaseSource() (o nullptr).
 //
-// useSwapChain=false (pantallas del juego abiertas: el frame llega por el
-// path de composicion XAML): saltar la fuente 1 por completo — cero
-// GetBuffer/CopyResource sobre el backbuffer durante esa transicion. Las
-// fuentes 2..4 solo LEEN texturas propias del juego y mantienen el blur
-// vivo para los widgets.
+// During XAML composition read the overlay RTV without querying the swap chain.
 ID3D11ShaderResourceView* find(ID3D11RenderTargetView* boundRtv, bool* outFlip,
-                               bool useSwapChain);
+                               bool useSwapChain, ID3D11RenderTargetView* display);
 
 // Libera la fuente devuelta por find(): las persistentes (clon) no se liberan.
 void releaseSource(ID3D11ShaderResourceView* s);

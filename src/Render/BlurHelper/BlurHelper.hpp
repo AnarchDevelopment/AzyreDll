@@ -29,19 +29,14 @@ void onResize();
 void shutdown();
 
 // ---- API para Menu / Widgets ----
-bool wanted();        // menu visible, toasts recientes o modulos con panel acrilico
+bool wanted();        // requests collected during this frame, including motion blur
 bool ready();         // pool de texturas valido
-void* srv();          // textura blureada (nullptr = sin contenido: usar dim)
+void* srv();          // requests the backdrop even if no filtered frame is available yet
 void* captureSrv();   // captura RAW sin blur (debug F9)
 
 // ---- integracion con el Present hook (dx11) ----
-// allowBackbufferWrites=false (pantalla del juego abierta: el frame se
-// presenta por el path XAML): la cadena de captura+blur SIGUE corriendo
-// (los widgets acrilicos mantienen su blur en vivo) pero sin tocar el
-// swap chain — sin GetBuffer/CopyResource del backbuffer y sin los
-// composites Glass/Mica escritos al backbuffer.
-void runPass(ID3D11RenderTargetView* boundRtv, bool allowBackbufferWrites = true,
-             ID3D11RenderTargetView* display = nullptr);
+// During game UI composition use the overlay RTV for capture and glass only.
+void runPass(ID3D11RenderTargetView* boundRtv, bool gameEffects, ID3D11RenderTargetView* display);
 void drawStartMenuBackground(ID3D11RenderTargetView* target, float timeSeconds);
 void identifyGameBbRTV(ID3D11RenderTargetView* rtv);
 void setRecording(bool on);
