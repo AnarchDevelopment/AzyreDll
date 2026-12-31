@@ -16,7 +16,7 @@ public:
     void loadSettings(const nlohmann::json& j) override;
 
 private:
-    int style_ = 0;         // 0 = Azyre, 1 = Typical, 2 = Solstice, 3 = Rise, 4 = Aurora, 5 = Packet
+    int style_ = 3;         // 0 = Azyre, 1 = Typical, 2 = Solstice, 3 = Rise, 4 = Aurora, 5 = Packet
     int charStyle_ = 2;     // 0 = lowercase, 1 = lowercase spaced, 2 = Normalcase, 3 = Normalcase separated
     bool suffixes_ = true;
     bool advancedGradient_ = false;

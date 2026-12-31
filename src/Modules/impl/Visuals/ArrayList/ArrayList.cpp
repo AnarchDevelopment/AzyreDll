@@ -10,6 +10,7 @@
 #include "Modules/impl/Interface/Interface.hpp"
 #include "Render/BlurHelper/BlurHelper.hpp"
 #include "Render/DX11.hpp"
+#include "Render/ArrayBloom.hpp"
 
 #include <imgui.h>
 #include <windows.h>
@@ -32,6 +33,8 @@ struct RowState
     float animElapsed = 0.0f;
     float animDuration = 0.22f;
     float layoutY = 0.0f;
+    float rightInset = 0.f;
+    bool riseInitialized = false;
     bool layoutInitialized = false;
 };
 
@@ -142,9 +145,7 @@ void glowRect(ImDrawList* d, const ImVec2& min, const ImVec2& max,
     }
 }
 
-// Rise's original bloom pass gaussian-blurs filled color masks. Approximate
-// that mask in the ImGui path with nested low-alpha fills; unlike glowRect,
-// this does not draw hard concentric outlines around every row.
+// Fallback for devices where the blur shader could not be created.
 void riseBloomRect(ImDrawList* d, const ImVec2& min, const ImVec2& max,
                    ImU32 color, float strength, float radius)
 {
@@ -158,8 +159,9 @@ void riseBloomRect(ImDrawList* d, const ImVec2& min, const ImVec2& max,
         if (alpha <= 0)
             continue;
         const ImU32 tint = (color & 0x00FFFFFFu) | ((ImU32)alpha << 24);
-        d->AddRectFilled(ImVec2(min.x - pad, min.y - pad),
-                         ImVec2(max.x + pad, max.y + pad), tint, 1.0f + pad * 0.25f);
+        d->AddRect(ImVec2(min.x - pad, min.y - pad),
+                   ImVec2(max.x + pad, max.y + pad), tint, 1.0f + pad * 0.25f,
+                   ImDrawFlags_None, radius / layers);
     }
 }
 
@@ -273,7 +275,7 @@ void ArrayList::onRender()
     ImDrawList* d = ImGui::GetForegroundDrawList();
     auto& states = rowStates();
     const float dt = std::clamp(io.DeltaTime, 0.0f, 0.05f);
-    const float layoutBlend = 1.0f - std::exp(-20.0f * dt);
+    const float layoutBlend = 1.0f - std::exp(-(style_ == 3 ? 15.f : 20.f) * dt);
 
     // Each row has its own reversible, time-based transition. The old
     // frame-speed tween moved linearly and made the stack jump on reordering.
@@ -284,6 +286,7 @@ void ArrayList::onRender()
         auto it = states.find(m);
         if (it == states.end())
         {
+            if (!m->enabled()) continue;
             RowState initial;
             initial.animTarget = m->enabled() ? 1.0f : 0.0f;
             it = states.emplace(m, std::move(initial)).first;
@@ -297,11 +300,15 @@ void ArrayList::onRender()
             st.animTarget = requestedTarget;
             st.animElapsed = 0.0f;
             // 0.25% faster than the previous 240/190 ms timings.
-            st.animDuration = (style_ == 3) ? 0.10f
-                : (requestedTarget > 0.5f ? 0.2394f : 0.1895f);
+            st.animDuration = requestedTarget > 0.5f ? 0.2394f : 0.1895f;
         }
 
-        if (st.anim != st.animTarget)
+        if (style_ == 3)
+        {
+            // Keep departing rows until they have moved offscreen.
+            st.anim = m->enabled() ? 1.f : std::max(0.f, st.anim - dt);
+        }
+        else if (st.anim != st.animTarget)
         {
             st.animElapsed = std::min(st.animElapsed + dt, st.animDuration);
             const float t = st.animDuration > 0.0f
@@ -382,12 +389,13 @@ void ArrayList::onRender()
 
         std::string nameStr = formatModuleName(m->name(), charStyle_);
         std::string sfxStr = suffixes_ ? formatSuffix(m->suffix(), charStyle_) : "";
-        std::string nameWithSpace = sfxStr.empty() ? nameStr : (nameStr + " ");
+        std::string nameWithSpace = (style_ == 3 || sfxStr.empty()) ? nameStr : (nameStr + " ");
 
         ImVec2 tsName = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, nameWithSpace.c_str());
         ImVec2 tsSfx = sfxStr.empty() ? ImVec2(0.0f, 0.0f) : font->CalcTextSizeA(fs, FLT_MAX, 0.0f, sfxStr.c_str());
 
         float totalW = tsName.x + tsSfx.x;
+        if (style_ == 3 && !sfxStr.empty()) totalW += 3.f * fs / 18.f;
         float totalH = std::max(tsName.y, tsSfx.y);
 
         rows.push_back({m, nameWithSpace, sfxStr, tsName.x, tsSfx.x,
@@ -404,11 +412,27 @@ void ArrayList::onRender()
 
     float layoutY = (style_ == 2) ? 5.0f
         : ((style_ == 3) ? 10.0f : ((style_ == 4) ? 12.0f : 14.0f));
-    const float riseStep = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, "Ag").y + 1.0f;
+    const float unit = fs / 18.f;
+    const float riseStep = fs + 2.f * unit;
     for (Row& row : rows)
     {
         RowState& state = states[row.m];
         const float targetY = layoutY;
+        if (style_ == 3)
+        {
+            const float targetInset = row.m->enabled() ? row.w + 10.f : -row.w - 12.f;
+            if (!state.riseInitialized)
+            {
+                state.rightInset = -row.w;
+                state.layoutY = targetY;
+                state.layoutInitialized = state.riseInitialized = true;
+            }
+            state.rightInset += (targetInset - state.rightInset) * layoutBlend;
+            if (std::abs(state.rightInset - targetInset) < 0.25f)
+                state.rightInset = targetInset;
+        }
+        else
+            state.riseInitialized = false;
         if (!state.layoutInitialized)
         {
             state.layoutY = targetY;
@@ -438,7 +462,7 @@ void ArrayList::onRender()
         // fila, glow, sombra y las decoraciones Outline/Bar/Split.
         bool menuOpen = menu::visible();
         ImVec2 mouse = io.MousePos;
-        bool hasBlur = solBlur_ && blur::wanted() && blur::ready() && blur::srv();
+        bool hasBlur = solBlur_ && blur::ready() && blur::srv();
         float pad7 = (displayMode_ == 1 || displayMode_ == 2) ? 7.0f : 0.0f;
         float anchor = sw - 10.0f - pad7;
 
@@ -668,136 +692,104 @@ void ArrayList::onRender()
 
     if (style_ == 3)
     {
-        // =============== MODO RISE (puerto de ModernInterface.java) ===============
-        // Filas alineadas a la derecha, ordenadas por ancho (mas anchas arriba),
-        // texto Product Sans con sombra en el color ANIMADO del tema, fondo
-        // oscuro (0,0,0,150) y barra de acento 2x9 en el borde derecho.
-        float textH = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, "Ag").y;
-        float spacing = textH + 1.0f;       // moduleSpacing de Rise (font.height())
-        const float edge = 10.0f;           // edgeOffset
-        const float d2 = 2.0f;
-
-        bool menuOpen = menu::visible();
-        ImVec2 mouse = io.MousePos;
-        if (riseBg_ && riseBlur_)
-            blur::requestFullRate();
-        bool hasBlur = riseBlur_ && blur::wanted() && blur::ready() && blur::srv();
-
+        struct Entry
+        {
+            const Row* row;
+            float x, top;
+            ImU32 color;
+        };
+        std::vector<Entry> visible;
+        visible.reserve(rows.size());
+        float left = sw, bottom = 0.f;
         for (const Row& row : rows)
         {
-            const float y = row.y;
-            float a = row.eased;
-            float w = row.w;
+            const float x = std::round(sw - states.at(row.m).rightInset);
+            const float top = std::round(row.y - 3.f * unit);
+            if (x - 2.f * unit >= sw + 13.f || top >= sh + 13.f)
+                continue;
 
-            // Slide-in desde la derecha + colapso vertical (Rise: animationTime)
-            float slideOff = (1.0f - a) * (w + 60.0f);
-            float x = (sw - edge - w) + slideOff;
-            const float rH = spacing;
-            float rowTop = y - 3.0f;        // fondo sube 3px (Rise: d5 - 3.0)
-
-            // Color: default Fade = getAccentColor((0, y)) -> gradiente animado.
-            // Static en Rise usa rz().rA(): para el tema Rainbow es dinamico.
-            ImVec4 col;
-            if (riseColorMode_ == 0)
-                col = theme::AccentRainbow ? theme::rainbowAt(0.0f, 0.0f) : theme::Accent;
-            else if (riseColorMode_ == 2)
-                col = theme::AccentAt4(0.0f, 0.0f);         // Breathe
-            else
-                col = theme::AccentAt4(0.0f, y);            // Fade
-            ImU32 colU32 = ImGui::ColorConvertFloat4ToU32(ImVec4(col.x, col.y, col.z, 1.0f));
-
-            const ImVec2 bgMin(x - d2, rowTop);
-            const ImVec2 bgMax(x - d2 + w + 5.0f, rowTop + rH);
-            const ImVec2 textMin(x, y - 0.5f);
-            const ImVec2 textMax(x + w + 2.0f, y + spacing);
-
-            // Rise queues these shapes through BLOOM before the regular pass.
-            // The shared DX11 path has a Gaussian backdrop shader but no
-            // per-widget bloom queue, so build the same soft colored halo in
-            // the ImGui draw list while retaining the real backdrop blur below.
-            const ImU32 bloomColor = colU32 & 0x00FFFFFFu;
-            if (riseShaderEffect_ == 0)
+            const float y = riseColorMode_ == 1 ? row.y * 0.5f : 0.f;
+            ImVec4 color = theme::Accent;
+            if (theme::AccentRainbow)
+                color = theme::rainbowAt(0.f, y);
+            else if (riseColorMode_ != 0)
             {
-                if (riseBg_)
-                    riseBloomRect(d, bgMin, bgMax, bloomColor | 0xFF000000u, 34.0f, 13.0f);
-                else
-                {
-                    riseBloomText(d, font, fs, textMin, row.nameStr.c_str(), colU32, 78.0f);
-                    if (!row.sfxStr.empty())
-                        riseBloomText(d, font, fs, ImVec2(x + row.nameW + 3.0f, y - 0.5f),
-                                      row.sfxStr.c_str(), colU32, 70.0f);
-                }
+                const float t = float(std::sin(ImGui::GetTime() / 0.6 + y * 0.06) * 0.5 + 0.5);
+                const bool tri = theme::AccentTri && riseColorMode_ == 1;
+                const ImVec4 a = tri && t > 0.5f ? theme::Accent2 : theme::Accent;
+                const ImVec4 b = tri && t > 0.5f ? theme::Accent3 : theme::Accent2;
+                const float k = tri ? (t > 0.5f ? 2.f*t - 1.f : 2.f*t) : t;
+                color = {a.x + (b.x-a.x)*k, a.y + (b.y-a.y)*k, a.z + (b.z-a.z)*k, 1.f};
             }
-            else
+            visible.push_back({&row, x, top, ImGui::ColorConvertFloat4ToU32(color)});
+            left = std::min(left, x - 2.f * unit);
+            bottom = std::max(bottom, top + riseStep);
+        }
+        if (visible.empty()) return;
+
+        const ImVec2 origin(std::max(0.f, std::floor(left - 14.f)), 0.f);
+        const int width = int(sw - origin.x);
+        const int height = int(std::min(sh, std::ceil(bottom + 14.f)));
+        const bool glow = riseShaderEffect_ == 0;
+        const bool bloom = arraybloom::begin(d, width, height);
+        const float shift = bloom ? origin.x : 0.f;
+        auto text = [&](const Entry& e, float x, float y, ImU32 name, ImU32 tag) {
+            d->AddText(font, fs, {x,y}, name, e.row->nameStr.c_str());
+            if (!e.row->sfxStr.empty())
+                d->AddText(font, fs, {x + e.row->nameW + 3.f*unit,y}, tag, e.row->sfxStr.c_str());
+        };
+        auto sidebar = [&](const Entry& e, float offset) {
+            const float x = e.x + e.row->w + 2.f*unit - offset;
+            d->AddRectFilled({x,e.top + unit}, {x + 2.f*unit,e.top + riseStep - unit}, e.color, unit);
+        };
+
+        // Render one continuous mask so neighboring rows share a soft edge.
+        for (const Entry& e : visible)
+        {
+            const float x = e.x - shift;
+            const ImVec2 lo(x - 2.f*unit, e.top), hi(x + e.row->w + 3.f*unit, e.top + riseStep);
+            const ImU32 tint = glow ? e.color : IM_COL32_BLACK;
+            if (bloom)
             {
-                if (riseBg_)
-                    riseBloomRect(d, bgMin, bgMax, IM_COL32(0, 0, 0, 255), 26.0f, 13.0f);
-                else
-                {
-                    riseBloomText(d, font, fs, ImVec2(textMin.x + 1.0f, textMin.y + 1.0f),
-                                  row.nameStr.c_str(), IM_COL32(0, 0, 0, 255), 70.0f);
-                    if (!row.sfxStr.empty())
-                        riseBloomText(d, font, fs,
-                                      ImVec2(x + row.nameW + 4.0f, y + 0.5f),
-                                      row.sfxStr.c_str(), IM_COL32(0, 0, 0, 255), 70.0f);
-                }
+                if (riseBg_) d->AddRectFilled(lo, hi, tint);
+                else text(e, x, e.top + unit, tint, glow ? IM_COL32(204,204,204,255) : tint);
+                if (riseSidebar_) sidebar(e, shift);
             }
+            else if (riseBg_)
+                riseBloomRect(d, lo, hi, tint, 30.f, 13.f);
+            else
+                riseBloomText(d, font, fs, {x,e.top + unit}, e.row->nameStr.c_str(), tint, 78.f);
+        }
+        if (bloom)
+            arraybloom::end(d, origin, width, height, glow ? 0.92f : 0.72f);
 
-            // The tag is drawn 3px after the module name. Include that gap in
-            // the sidebar anchor so it begins 2px after the visible text end.
-            const float displayedTextW = row.nameW + (row.sfxStr.empty() ? 0.0f : 3.0f + row.sfxW);
-            const ImVec2 sidebarMin(x + displayedTextW + 2.0f, y - 1.5f);
-            const ImVec2 sidebarMax(sidebarMin.x + 2.0f, sidebarMin.y + 9.0f);
-            if (riseSidebar_)
-                riseBloomRect(d, sidebarMin, sidebarMax, bloomColor | 0xFF000000u, 38.0f, 9.0f);
-
-            // Fondo (Background = Normal): rect negro alpha 150 (Themes.rK)
+        if (riseBg_ && riseBlur_) blur::requestFullRate();
+        void* backdrop = riseBg_ && riseBlur_ && blur::ready() ? blur::srv() : nullptr;
+        for (const Entry& e : visible)
+        {
+            const ImVec2 lo(e.x - 2.f*unit, e.top), hi(e.x + e.row->w + 3.f*unit, e.top + riseStep);
+            if (backdrop)
+                d->AddImage(ImTextureRef(backdrop), lo, hi, {lo.x/sw,lo.y/sh}, {hi.x/sw,hi.y/sh});
             if (riseBg_)
-            {
-                if (hasBlur)
-                {
-                    ImVec2 uv0(bgMin.x / sw, bgMin.y / sh);
-                    ImVec2 uv1(bgMax.x / sw, bgMax.y / sh);
-                    d->AddImage(ImTextureRef((void*)blur::srv()), bgMin, bgMax, uv0, uv1,
-                                IM_COL32(255, 255, 255, 255));
-                }
-                d->AddRectFilled(bgMin, bgMax, IM_COL32(0, 0, 0, 150));
-            }
-
-            // Texto con drop shadow (Rise: drawStringWithShadow)
-            ImVec2 tp(x, y);
+                d->AddRectFilled(lo, hi, IM_COL32(0,0,0,110));
+        }
+        bool clicked = false;
+        for (const Entry& e : visible)
+        {
+            const float y = e.top + unit;
             if (riseShadow_)
-            {
-                d->AddText(font, fs, ImVec2(tp.x + 1.0f, tp.y + 1.0f),
-                           IM_COL32(0, 0, 0, 255), row.nameStr.c_str());
-                if (!row.sfxStr.empty())
-                    d->AddText(font, fs, ImVec2(tp.x + row.nameW + 4.0f, tp.y + 1.0f),
-                               IM_COL32(0, 0, 0, 255), row.sfxStr.c_str());
-            }
-            drawModuleName(tp, row.nameStr, colU32, row.eased);
-            if (!row.sfxStr.empty())
-                drawSuffixText(ImVec2(tp.x + row.nameW + 3.0f, tp.y), fs, row.sfxStr,
-                               IM_COL32(204, 204, 204, 255));
+                text(e, e.x + unit, y + unit, IM_COL32(0,0,0,190), IM_COL32(0,0,0,190));
+            text(e, e.x, y, e.color, IM_COL32(204,204,204,255));
+            if (riseSidebar_) sidebar(e, 0.f);
 
-            // Sidebar: barra de acento 2x9 (radio 1) a la derecha del texto
-            if (riseSidebar_)
+            if (!clicked && !menu::visible() && ImGui::IsMouseClicked(0) &&
+                io.MousePos.x >= e.x - 2.f*unit && io.MousePos.x <= e.x + e.row->w + 4.f*unit &&
+                io.MousePos.y >= e.top && io.MousePos.y < e.top + riseStep)
             {
-                d->AddRectFilled(sidebarMin, sidebarMax, colU32, 1.0f);
+                if (Module* mod = ModuleManager::get().find(e.row->m->name()))
+                    mod->toggle();
+                clicked = true;
             }
-
-            // Hover + click para togglear (consistente con el resto de modos)
-            if (mouse.x >= x - d2 && mouse.x <= x + w + 4.0f &&
-                mouse.y >= rowTop && mouse.y <= rowTop + rH)
-            {
-                d->AddRectFilled(ImVec2(x - d2, rowTop), ImVec2(x + w + 4.0f, rowTop + rH),
-                                 IM_COL32(255, 255, 255, 18));
-                if (!menuOpen && ImGui::IsMouseClicked(0))
-                {
-                    if (Module* mod = ModuleManager::get().find(row.m->name()))
-                        mod->toggle();
-                }
-            }
-
         }
         return;
     }
@@ -819,7 +811,7 @@ void ArrayList::onRender()
 
         const bool menuOpen = menu::visible();
         const ImVec2 mouse = io.MousePos;
-        const bool hasBlur = auBlur_ && blur::wanted() && blur::ready() && blur::srv();
+        const bool hasBlur = auBlur_ && blur::ready() && blur::srv();
 
         auto colU32 = [](const ImVec4& c, float a) {
             return ImGui::ColorConvertFloat4ToU32(ImVec4(c.x, c.y, c.z, a));
@@ -1090,7 +1082,7 @@ void ArrayList::onRender()
             // Fondo: blur o solido por fila
             if (row.eased > 0.01f)
             {
-                if (blurBg_ && blur::wanted() && blur::ready() && blur::srv())
+                if (blurBg_ && blur::ready() && blur::srv())
                 {
                     ImVec2 uv0(rMin.x / sw, rMin.y / sh);
                     ImVec2 uv1(rMax.x / sw, rMax.y / sh);
@@ -1165,17 +1157,20 @@ void ArrayList::drawSettings()
 
     const char* charStyles[] = {"lowercase", "lowercase spaced", "Normalcase", "Normalcase separated"};
     widgets::CCombo("Character Style##al", &charStyle_, charStyles, 4);
-    widgets::Checkbox("Suffixs##al", &suffixes_);
-    widgets::Checkbox("Advanced Gradient##al", &advancedGradient_);
-    widgets::Checkbox("Text glow##al", &textGlow_);
-    if (textGlow_)
+    widgets::Checkbox("Suffixes##al", &suffixes_);
+    if (style_ != 3)
     {
-        widgets::CSlider("Glow intensity##al", &textGlowIntensity_, 0.1f, 1.5f, "%.2f");
-        widgets::CSlider("Glow radius##al", &textGlowRadius_, 2.0f, 14.0f, "%.1f px");
+        widgets::Checkbox("Advanced Gradient##al", &advancedGradient_);
+        widgets::Checkbox("Text glow##al", &textGlow_);
+        if (textGlow_)
+        {
+            widgets::CSlider("Glow intensity##al", &textGlowIntensity_, 0.1f, 1.5f, "%.2f");
+            widgets::CSlider("Glow radius##al", &textGlowRadius_, 2.0f, 14.0f, "%.1f px");
+        }
+        if (advancedGradient_)
+            widgets::CSlider("Gradient Direction##al", &gradientDirection_,
+                             0.0f, 360.0f, "%.0f°");
     }
-    if (advancedGradient_)
-        widgets::CSlider("Gradient Direction##al", &gradientDirection_,
-                         0.0f, 360.0f, "%.0f°");
 
     if (style_ == 5)
     {
@@ -1221,7 +1216,7 @@ void ArrayList::drawSettings()
             widgets::CSlider("Color del fondo##al", &solBgValue_, 0.0f, 1.0f, "%.2f");
         widgets::Checkbox("Fondo blur##al", &solBlur_);
         ImGui::Separator();
-        widgets::CSlider("Tamano fuente##al", &fontSize_, 12.0f, 36.0f, "%.0f");
+        widgets::CSlider("Font Size##al", &fontSize_, 12.0f, 36.0f, "%.0f");
         ImGui::Unindent();
     }
     else if (style_ == 3)
@@ -1242,12 +1237,12 @@ void ArrayList::drawSettings()
         if (widgets::CCombo("Background##al", &bg, bgStyle, 2))
             riseBg_ = bg == 1;
         if (riseBg_)
-            widgets::Checkbox("Blur del fondo##al", &riseBlur_);
+            widgets::Checkbox("Background Blur##al", &riseBlur_);
 
         widgets::Checkbox("Drop Shadow##al", &riseShadow_);
         widgets::Checkbox("Sidebar##al", &riseSidebar_);
         ImGui::Separator();
-        widgets::CSlider("Tamano fuente##al", &riseFontSize_, 10.0f, 30.0f, "%.0f");
+        widgets::CSlider("Font Size##al", &riseFontSize_, 10.0f, 30.0f, "%.0f");
         ImGui::Unindent();
     }
     else if (style_ == 4)
